@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api, setStoredToken } from '../lib/api.ts';
 import { CmpBrandLogo } from './CmpBrandLogo.tsx';
+import concertHeroImg from '../assets/images/cmp_concert_hero_1797022859570.jpg';
 
 interface AuthStatus {
   initialized: boolean;
@@ -19,8 +20,7 @@ type RoleTab = 'staff' | 'musician';
 type Lang = 'tr' | 'en';
 type LegalDocKey = 'support' | 'privacy' | 'terms' | 'kvkk' | null;
 
-const CONCERT_PHOTO_URL =
-  'https://lh3.googleusercontent.com/aida-public/AB6AXuAaHk46mC4EXiEvEDYEuJF2P7JOyotZi1KQH5BUYiyrxAulFUfdcsNHufx809IPGyzpFsW9_tZm82HMI_N2zIMQdS16NVyEOto7HK7QtSt53fZhIVr93yDyAOW1OIASk7XoggWScywWEefdTOuQf4mJutm9-mj04ADS0-nqn7AYqZoLpdDApyyevHqPn_BOtlvJwUJjmjZ2yiopR8hn020QKJ2iVam7inrREkc3eifqHpuLv4zF5B8hdA';
+const CONCERT_PHOTO_URL = concertHeroImg;
 
 const COPY: Record<
   Lang,
@@ -182,6 +182,19 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
   const [photoFailed, setPhotoFailed] = useState(false);
   const [legalModal, setLegalModal] = useState<LegalDocKey>(null);
 
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tokenParam = params.get('invite');
+      if (tokenParam && authStatus.initialized) {
+        setInviteToken(tokenParam);
+        setMode('invite');
+      }
+    } catch {
+      // Ignore query parse issues
+    }
+  }, [authStatus.initialized]);
+
   const t = COPY[lang];
   const currentYear = new Date().getFullYear();
 
@@ -253,16 +266,17 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
     setInfo('');
     setSubmitting(true);
     try {
-      const res = await api.post<{ message: string; devResetToken?: string }>('/auth/forgot-password', {
+      const res = await api.post<{ message: string; previewResetToken?: string; devResetToken?: string }>('/auth/forgot-password', {
         email: email.trim(),
       });
+      const previewToken = res.previewResetToken || res.devResetToken;
       setInfo(
-        res.devResetToken
-          ? `${res.message} (Geliştirme sıfırlama kodu: ${res.devResetToken})`
+        previewToken
+          ? `${res.message} (Sıfırlama kodu: ${previewToken})`
           : res.message,
       );
-      if (res.devResetToken) {
-        setResetToken(res.devResetToken);
+      if (previewToken) {
+        setResetToken(previewToken);
         setMode('reset');
       }
     } catch (err: any) {
@@ -326,11 +340,11 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
 
           {/* Sol Üst: Resmî Çağdaş Müzik Platformu Logosu & Destek Butonu */}
           <div className="relative z-10 flex items-center justify-between gap-4 shrink-0">
-            <CmpBrandLogo variant="full" tone="on-dark" className="h-[52px] sm:h-[60px] w-auto shrink-0" />
+            <CmpBrandLogo variant="full" tone="on-dark" className="h-[52px] sm:h-[58px] w-auto shrink-0" />
             <button
               type="button"
               onClick={() => setLegalModal('support')}
-              className="text-slate-300 hover:text-white transition-all text-[12px] flex items-center gap-1.5 font-medium bg-slate-800/60 hover:bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700/60 shadow-sm shrink-0 cursor-pointer cmp-interactive"
+              className="text-slate-300 hover:text-white transition-colors text-[12px] flex items-center gap-1.5 font-medium bg-slate-800/60 hover:bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700/60 shrink-0 cursor-pointer cmp-interactive"
             >
               <span className="material-symbols-outlined text-[16px] text-blue-400">help_outline</span>
               <span>{t.support}</span>
@@ -338,14 +352,14 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
           </div>
 
           {/* Sol Orta: Canlı Performans Konser Görseli ve Kurumsal Alıntı */}
-          <div className="relative z-10 my-auto py-4 lg:py-3 flex flex-col items-center cmp-enter">
+          <div className="relative z-10 my-auto py-3 flex flex-col items-center cmp-enter">
             {/* Canlı Konser Görseli Kartı */}
-            <div className="w-full max-w-[460px] rounded-2xl overflow-hidden border border-white/10 shadow-2xl shadow-black/75 bg-slate-950/60 p-1.5 backdrop-blur-md group relative">
-              <div className="overflow-hidden rounded-xl aspect-[16/9] max-h-[300px] relative bg-slate-900">
+            <div className="w-full max-w-[460px] rounded-2xl overflow-hidden border border-white/10 shadow-2xl shadow-black/75 bg-slate-950/60 p-1.5 relative">
+              <div className="overflow-hidden rounded-xl aspect-[16/9] max-h-[280px] relative bg-slate-900">
                 {!photoFailed ? (
                   <img
                     alt="Çağdaş Müzik Platformu canlı orkestra konseri"
-                    className="w-full h-full object-cover object-center transform transition-transform duration-700 group-hover:scale-105"
+                    className="w-full h-full object-cover object-center"
                     src={CONCERT_PHOTO_URL}
                     onError={() => setPhotoFailed(true)}
                   />
@@ -354,18 +368,18 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
                     <span className="material-symbols-outlined text-5xl text-blue-400/60">music_note</span>
                   </div>
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0c1527]/75 via-transparent to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0c1527]/70 via-transparent to-transparent" />
               </div>
             </div>
 
             {/* İtalik Kurumsal Alıntı */}
-            <div className="mt-5 w-full max-w-[460px] text-center px-2">
-              <div className="min-h-[82px] flex items-center justify-center">
-                <p className="text-[13.5px] sm:text-[15px] font-light italic leading-relaxed text-slate-200 tracking-wide">
+            <div className="mt-4 w-full max-w-[460px] text-center px-2">
+              <div className="min-h-[78px] flex items-center justify-center">
+                <p className="text-[13.5px] sm:text-[14.5px] font-light italic leading-relaxed text-slate-200 tracking-wide">
                   {t.quote}
                 </p>
               </div>
-              <div className="mt-2.5 flex items-center justify-center gap-2 text-[11.5px] text-blue-300/80 font-medium">
+              <div className="mt-2 flex items-center justify-center gap-2 text-[11.5px] text-blue-300/80 font-medium">
                 <span className="h-px w-6 bg-blue-500/40" />
                 <span>{t.brand}</span>
                 <span className="h-px w-6 bg-blue-500/40" />
@@ -376,17 +390,14 @@ export function LoginView({ authStatus, onAuthenticated }: LoginViewProps) {
           <div className="relative z-10 hidden lg:block h-1 shrink-0" />
         </section>
 
-        {/* SAĞ PANEL: Açık, Ferah Beyaz/Yumuşak Gri Zemin (50% Genişlik) */}
-        <main className="w-full lg:w-1/2 bg-[#F9FAFB] flex flex-col justify-center p-5 sm:p-8 lg:px-12 lg:py-6 lg:overflow-y-auto">
+        {/* SAĞ PANEL: Sakin, Ferah Editoryal Zemin (50% Genişlik) */}
+        <main className="w-full lg:w-1/2 bg-[#F7F5F0] flex flex-col justify-center p-5 sm:p-8 lg:px-12 lg:py-5 lg:overflow-y-auto">
           <div className="w-full max-w-[420px] mx-auto cmp-enter">
             {/* Sağ Üst: Portal Etiketi ve Dil Seçimi */}
             <div className="flex items-center justify-between mb-4 select-none">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shadow-sm shadow-blue-500/40" />
-                <span className="text-[11.5px] font-semibold text-slate-600 uppercase tracking-widest">
-                  {t.portalTag}
-                </span>
-              </div>
+              <span className="text-[11px] font-mono font-semibold text-slate-600 uppercase tracking-[0.16em]">
+                {t.portalTag}
+              </span>
               <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-600 shrink-0">
                 <button
                   type="button"

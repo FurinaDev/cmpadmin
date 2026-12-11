@@ -177,13 +177,24 @@ export type DashboardPersona =
   | 'ensemble_member'
   | 'advisory_board';
 
+export type AccountStatus = 'active' | 'frozen' | 'archived';
+
 export interface UserSummary {
   id: number;
   email: string;
   fullName: string;
   globalRole: GlobalRole;
   title: string;
+  phone?: string;
   isActive: boolean;
+  accountStatus?: AccountStatus;
+  emailVerified?: boolean;
+  mustResetPassword?: boolean;
+  frozenAt?: string | null;
+  archivedAt?: string | null;
+  unitIds?: number[];
+  coordinatorUnitIds?: number[];
+  responsibleUnitIds?: number[];
   skills: string[];
   createdAt: string;
 }
@@ -527,6 +538,9 @@ export interface HrApplicationRecord {
   kvkkConsent: boolean;
   onboardingChecklist: { label: string; done: boolean }[];
   notes: string;
+  assignedTo?: number | null;
+  assignedName?: string | null;
+  decisionNotes?: string;
   createdAt: string;
 }
 

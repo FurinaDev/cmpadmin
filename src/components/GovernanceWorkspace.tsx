@@ -12,6 +12,13 @@ import {
   Users,
   KeyRound,
   AlertTriangle,
+  Pencil,
+  PauseCircle,
+  PlayCircle,
+  Archive,
+  RotateCcw,
+  LogOut,
+  X,
 } from 'lucide-react';
 import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
 import {
@@ -58,6 +65,9 @@ export function GovernanceWorkspace({
   const [invitations, setInvitations] = useState<any[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [userSearch, setUserSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'frozen' | 'archived' | 'all'>('active');
+  const [directoryUsers, setDirectoryUsers] = useState<UserSummary[]>(users);
+  const [loadingDirectory, setLoadingDirectory] = useState(false);
   const [userSubMode, setUserSubMode] = useState<'direct' | 'invite'>('direct');
 
   // Direct User Creation form
@@ -65,9 +75,24 @@ export function GovernanceWorkspace({
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newTitle, setNewTitle] = useState('');
+  const [newPhone, setNewPhone] = useState('');
   const [newRole, setNewRole] = useState<GlobalRole>('member');
   const [newUnitIds, setNewUnitIds] = useState<number[]>([]);
   const [creatingUser, setCreatingUser] = useState(false);
+
+  // Inline Edit User drawer state
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editGlobalRole, setEditGlobalRole] = useState<GlobalRole>('member');
+  const [editEmailVerified, setEditEmailVerified] = useState(true);
+  const [editUnitIds, setEditUnitIds] = useState<number[]>([]);
+  const [savingEditUser, setSavingEditUser] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [restoreEmailMap, setRestoreEmailMap] = useState<Record<number, string>>({});
+  const [resetPreviewNotice, setResetPreviewNotice] = useState<{ fullName: string; token: string } | null>(null);
 
   // User deletion confirmation dialog
   const [deleteTarget, setDeleteTarget] = useState<UserSummary | null>(null);
@@ -97,15 +122,36 @@ export function GovernanceWorkspace({
   const isCoordinatorOfSelected = selectedUnit?.coordinator?.userId === currentUser.id;
   const canManageResponsible = isGAD || isCoordinatorOfSelected;
 
+  async function loadDirectoryUsers(filter: 'active' | 'frozen' | 'archived' | 'all' = statusFilter) {
+    if (!canManageAccounts) {
+      setDirectoryUsers(users);
+      return;
+    }
+    setLoadingDirectory(true);
+    try {
+      const res = await apiRequest<{ users: UserSummary[] }>(`/users?status=${filter}`);
+      setDirectoryUsers(Array.isArray(res.users) ? res.users : users);
+    } catch {
+      setDirectoryUsers(users);
+    } finally {
+      setLoadingDirectory(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadDirectoryUsers(statusFilter);
+  }, [canManageAccounts, statusFilter, users]);
+
   const filteredUsers = useMemo(() => {
+    const base = canManageAccounts ? directoryUsers : users;
     const q = userSearch.trim().toLocaleLowerCase('tr-TR');
-    if (!q) return users;
-    return users.filter((u) =>
-      `${u.fullName} ${u.email} ${u.title} ${GLOBAL_ROLE_LABELS[u.globalRole]}`
+    if (!q) return base;
+    return base.filter((u) =>
+      `${u.fullName} ${u.email} ${u.title} ${u.phone ?? ''} ${GLOBAL_ROLE_LABELS[u.globalRole]}`
         .toLocaleLowerCase('tr-TR')
         .includes(q),
     );
-  }, [users, userSearch]);
+  }, [canManageAccounts, directoryUsers, users, userSearch]);
 
   const activeUnits = useMemo(() => units.filter((u) => u.isActive), [units]);
 
@@ -243,6 +289,7 @@ export function GovernanceWorkspace({
           password: newPassword,
           globalRole: newRole,
           title: newTitle.trim(),
+          phone: newPhone.trim(),
           unitIds: newUnitIds,
         },
       });
@@ -250,9 +297,10 @@ export function GovernanceWorkspace({
       setNewEmail('');
       setNewPassword('');
       setNewTitle('');
+      setNewPhone('');
       setNewRole('member');
       setNewUnitIds([]);
-      await Promise.all([onRefreshCore(), loadExtras()]);
+      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
       setFeedback({
         type: 'ok',
         text: 'Yeni kullanıcı hesabı oluşturuldu ve denetim kayıtlarına (user_created) işlendi.',
@@ -275,7 +323,7 @@ export function GovernanceWorkspace({
       });
       setDeleteTarget(null);
       setDeleteReason('');
-      await Promise.all([onRefreshCore(), loadExtras()]);
+      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
       setFeedback({
         type: 'ok',
         text: res.message || 'Kullanıcı hesabı kaldırıldı ve denetim kaydına işlendi.',
@@ -327,13 +375,134 @@ export function GovernanceWorkspace({
     }
   }
 
-  function canDeleteUserRow(u: UserSummary): boolean {
+  function canManageRow(u: UserSummary): boolean {
     if (!canManageAccounts) return false;
     if (u.id === currentUser.id) return false;
     if (!isGAD && (u.globalRole === 'general_artistic_director' || u.globalRole === 'secretary_general')) {
       return false;
     }
     return true;
+  }
+
+  function canEditRow(u: UserSummary): boolean {
+    if (!canManageAccounts) return false;
+    if (!isGAD && (u.globalRole === 'general_artistic_director' || u.globalRole === 'secretary_general')) {
+      return false;
+    }
+    return true;
+  }
+
+  function openEditUser(u: UserSummary) {
+    setEditingUserId(u.id);
+    setEditFullName(u.fullName || '');
+    setEditEmail(u.email || '');
+    setEditPhone(u.phone || '');
+    setEditTitle(u.title || '');
+    setEditGlobalRole(u.globalRole);
+    setEditEmailVerified(u.emailVerified ?? true);
+    const derivedUnitIds =
+      Array.isArray(u.unitIds) && u.unitIds.length > 0
+        ? u.unitIds
+        : units.filter((un) => un.memberIds.includes(u.id)).map((un) => un.id);
+    setEditUnitIds(derivedUnitIds);
+  }
+
+  async function handleSaveEditUser(e: React.FormEvent, targetUser: UserSummary) {
+    e.preventDefault();
+    setSavingEditUser(true);
+    setFeedback(null);
+    try {
+      const body: Record<string, unknown> = {
+        fullName: editFullName.trim(),
+        phone: editPhone.trim(),
+        title: editTitle.trim(),
+      };
+      if (targetUser.accountStatus !== 'archived') {
+        body.email = editEmail.trim();
+        body.emailVerified = editEmailVerified;
+        body.unitIds = editUnitIds;
+      }
+      if (isGAD && targetUser.id !== currentUser.id) {
+        body.globalRole = editGlobalRole;
+      }
+      const res = await apiRequest<{ message?: string }>(`/users/${targetUser.id}`, {
+        method: 'PATCH',
+        body,
+      });
+      setEditingUserId(null);
+      await Promise.all([onRefreshCore(), loadDirectoryUsers()]);
+      setFeedback({ type: 'ok', text: res.message || `${editFullName.trim()} profili güncellendi.` });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Profil güncellenemedi.' });
+    } finally {
+      setSavingEditUser(false);
+    }
+  }
+
+  async function handleUserStatusAction(
+    u: UserSummary,
+    action: 'freeze' | 'reactivate' | 'archive' | 'restore',
+  ) {
+    setBusyUserId(u.id);
+    setFeedback(null);
+    try {
+      const body: Record<string, unknown> = { action };
+      if (action === 'restore') {
+        body.restoreEmail = (restoreEmailMap[u.id] ?? u.email ?? '').trim();
+      }
+      const res = await apiRequest<{ message?: string }>(`/users/${u.id}/status`, {
+        method: 'PATCH',
+        body,
+      });
+      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
+      setFeedback({ type: 'ok', text: res.message || 'Kullanıcı hesap durumu güncellendi.' });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Hesap durumu değiştirilemedi.' });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleForcePasswordReset(u: UserSummary) {
+    setBusyUserId(u.id);
+    setFeedback(null);
+    setResetPreviewNotice(null);
+    try {
+      const res = await apiRequest<{ message?: string; previewResetToken?: string }>(
+        `/users/${u.id}/force-password-reset`,
+        { method: 'POST', body: { revokeSessions: true } },
+      );
+      if (res.previewResetToken) {
+        setResetPreviewNotice({ fullName: u.fullName, token: res.previewResetToken });
+      }
+      await loadDirectoryUsers();
+      setFeedback({
+        type: 'ok',
+        text: res.message || `${u.fullName} için parola sıfırlama talebi oluşturuldu.`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Parola sıfırlama başlatılamadı.' });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleRevokeSessions(u: UserSummary) {
+    setBusyUserId(u.id);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ message?: string }>(`/users/${u.id}/revoke-sessions`, {
+        method: 'POST',
+      });
+      setFeedback({
+        type: 'ok',
+        text: res.message || `${u.fullName} kullanıcısının aktif oturumları kapatıldı.`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Oturumlar kapatılamadı.' });
+    } finally {
+      setBusyUserId(null);
+    }
   }
 
   function getUserUnitBadges(userId: number) {
@@ -358,7 +527,7 @@ export function GovernanceWorkspace({
         title="Birimler, Atamalar ve Yetki Matrisi"
         subtitle="Koordinatörlük kayıt defteri, tekil koordinatör kısıtı, devredilen birim sorumlusu yetkileri ve denetim kayıtlı kullanıcı yaşam döngüsü."
         actions={
-          <div className="inline-flex p-1 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xs">
+          <div className="inline-flex p-1 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xs">
             {[
               { id: 'units', label: 'Koordinatörlükler', icon: Building2 },
               { id: 'users', label: `Kullanıcılar (${users.length})`, icon: Users },
@@ -370,10 +539,10 @@ export function GovernanceWorkspace({
                   key={t.id}
                   type="button"
                   onClick={() => setSection(t.id as any)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer cmp-interactive ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                     section === t.id
                       ? 'bg-[#004AC6] text-white shadow-xs'
-                      : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
+                      : 'text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -386,8 +555,8 @@ export function GovernanceWorkspace({
       />
 
       {/* Quick KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 cmp-stagger">
-        <SurfaceCard className="p-4 cmp-card-lift">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <SurfaceCard className="p-4">
           <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
             <span>Aktif Koordinatörlük</span>
             <span className="material-symbols-outlined text-[18px] text-[#004AC6]">account_tree</span>
@@ -397,14 +566,14 @@ export function GovernanceWorkspace({
             <span className="text-xs font-normal text-[#434655] dark:text-slate-400 ml-1">/ {units.length}</span>
           </p>
         </SurfaceCard>
-        <SurfaceCard className="p-4 cmp-card-lift">
+        <SurfaceCard className="p-4">
           <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
             <span>Aktif Kurumsal Hesap</span>
             <span className="material-symbols-outlined text-[18px] text-[#2563EB]">groups</span>
           </div>
           <p className="text-2xl font-bold text-[#1A1C1C] dark:text-white mt-1.5 tabular-nums">{users.length}</p>
         </SurfaceCard>
-        <SurfaceCard className="p-4 cmp-card-lift">
+        <SurfaceCard className="p-4">
           <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
             <span>Atanmış Koordinatör</span>
             <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
@@ -413,7 +582,7 @@ export function GovernanceWorkspace({
             {activeUnits.filter((u) => u.coordinator).length}
           </p>
         </SurfaceCard>
-        <SurfaceCard className="p-4 cmp-card-lift">
+        <SurfaceCard className="p-4">
           <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
             <span>Atanmış Birim Sorumlusu</span>
             <span className="material-symbols-outlined text-[18px] text-amber-600">shield_person</span>
@@ -535,10 +704,10 @@ export function GovernanceWorkspace({
                     key={u.id}
                     type="button"
                     onClick={() => setSelectedUnitId(u.id)}
-                    className={`w-full text-left p-4 transition-all cursor-pointer ${
+                    className={`w-full text-left p-4 transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#004AC6]/[0.07] dark:bg-blue-500/15 border-l-3 border-l-[#004AC6]'
-                        : 'hover:bg-[#F9F9F9] dark:hover:bg-slate-900/60'
+                        ? 'bg-[#004AC6]/[0.06] dark:bg-blue-500/15 ring-1 ring-inset ring-[#004AC6]/35'
+                        : 'hover:bg-[#F7F5F0] dark:hover:bg-slate-900/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -836,9 +1005,21 @@ export function GovernanceWorkspace({
                         value={newTitle}
                         onChange={(e) => setNewTitle(e.target.value)}
                         placeholder="Örn: Proje Uzmanı"
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                        className="w-full px-3 py-2 bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
                       />
                     </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                      Telefon (Opsiyonel)
+                    </label>
+                    <input
+                      type="tel"
+                      value={newPhone}
+                      onChange={(e) => setNewPhone(e.target.value)}
+                      placeholder="+90 5XX XXX XX XX"
+                      className="w-full px-3 py-2 bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                    />
                   </div>
                   <div>
                     <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">Kurumsal Rol</label>
@@ -978,8 +1159,29 @@ export function GovernanceWorkspace({
             </SurfaceCard>
           )}
 
-          {/* Right Panel: Active Users Directory & Role/Delete Controls */}
+          {/* Right Panel: Directory, Lifecycle & Inline Profile Editing */}
           <div className={`${canManageAccounts ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-5`}>
+            {resetPreviewNotice && (
+              <div className="p-4 rounded-2xl border border-[#004AC6]/35 bg-[#EFF6FF] dark:bg-blue-950/40 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-[#004AC6] dark:text-blue-300">
+                    {resetPreviewNotice.fullName} için Tek Kullanımlık Parola Sıfırlama Kodu (Geliştirme Önizlemesi)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setResetPreviewNotice(null)}
+                    className="p-1 rounded-lg text-[#434655] hover:text-[#1A1C1C] cursor-pointer"
+                    aria-label="Kapat"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="font-mono break-all select-all text-[#1A1C1C] dark:text-slate-100 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-[#BFDBFE] dark:border-blue-900">
+                  {resetPreviewNotice.token}
+                </p>
+              </div>
+            )}
+
             <SurfaceCard className="p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -987,7 +1189,7 @@ export function GovernanceWorkspace({
                     Kayıtlı Kurumsal Kullanıcılar ({filteredUsers.length})
                   </h2>
                   <p className="text-xs text-[#434655] dark:text-slate-400">
-                    Genel Sanat Yönetmeni, Genel Sekreter ve İK yetkilileri hesap oluşturabilir ve kaldırabilir.
+                    Genel Sanat Yönetmeni, Genel Sekreter ve İK yetkilileri hesap oluşturabilir, dondurabilir ve arşivleyebilir.
                   </p>
                 </div>
                 <div className="relative">
@@ -996,93 +1198,415 @@ export function GovernanceWorkspace({
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Ad, e-posta veya rol ara..."
-                    className="pl-8 pr-3 py-2 text-xs w-full sm:w-56 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                    placeholder="Ad, e-posta veya telefon ara..."
+                    className="pl-8 pr-3 py-2 text-xs w-full sm:w-56 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
                   />
                 </div>
               </div>
 
-              <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
-                {filteredUsers.map((u) => {
-                  const unitBadges = getUserUnitBadges(u.id);
-                  const canDeleteThis = canDeleteUserRow(u);
-                  return (
-                    <div
-                      key={u.id}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              {canManageAccounts && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#E5E1D8] dark:border-slate-800">
+                  {(
+                    [
+                      { id: 'active', label: 'Aktif' },
+                      { id: 'frozen', label: 'Dondurulmuş' },
+                      { id: 'archived', label: 'Ayrılanlar' },
+                      { id: 'all', label: 'Tümü' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setStatusFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                        statusFilter === tab.id
+                          ? 'bg-[#004AC6] text-white'
+                          : 'bg-[#F7F5F0] dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800'
+                      }`}
                     >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <UserAvatar fullName={u.fullName} size="md" />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="font-semibold text-sm text-[#1A1C1C] dark:text-white truncate">
-                              {u.fullName}
-                            </p>
-                            {u.id === currentUser.id && (
-                              <StatusBadge tone="blue" label="Siz" />
+                      {tab.label}
+                    </button>
+                  ))}
+                  {loadingDirectory && (
+                    <span className="ml-auto text-[11px] font-mono text-[#434655] dark:text-slate-400">
+                      Yükleniyor...
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {filteredUsers.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#434655] dark:text-slate-400">
+                  Seçili filtrede eşleşen kullanıcı hesabı bulunamadı.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
+                  {filteredUsers.map((u) => {
+                    const rowStatus = u.accountStatus || (u.isActive ? 'active' : 'archived');
+                    const canManage = canManageRow(u);
+                    const canEdit = canEditRow(u);
+                    const isEditing = editingUserId === u.id;
+                    const isBusy = busyUserId === u.id;
+
+                    // Prefer unitBadges derived from units; for archived/frozen or explicit unitIds fallback nicely
+                    const unitBadges = getUserUnitBadges(u.id);
+                    const fallbackUnitLabels =
+                      unitBadges.length === 0 && Array.isArray(u.unitIds) && u.unitIds.length > 0
+                        ? u.unitIds
+                            .map((uid) => units.find((un) => un.id === uid)?.name.replace(' Koordinatörlüğü', ''))
+                            .filter(Boolean)
+                            .map((label) => ({ label: String(label), kind: 'member' as const }))
+                        : unitBadges;
+
+                    return (
+                      <div key={u.id} className="py-4 space-y-3">
+                        <div className="flex flex-col gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <UserAvatar fullName={u.fullName} size="md" />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-sm text-[#1A1C1C] dark:text-white truncate">
+                                  {u.fullName}
+                                </p>
+                                {u.id === currentUser.id && <StatusBadge tone="blue" label="Siz" />}
+                                <StatusBadge
+                                  tone={rowStatus === 'active' ? 'emerald' : rowStatus === 'frozen' ? 'amber' : 'neutral'}
+                                  label={
+                                    rowStatus === 'active'
+                                      ? 'Aktif'
+                                      : rowStatus === 'frozen'
+                                        ? 'Donduruldu'
+                                        : 'Ayrılanlarda'
+                                  }
+                                />
+                                {canManageAccounts && (
+                                  <StatusBadge
+                                    tone={u.emailVerified === false ? 'amber' : 'neutral'}
+                                    label={u.emailVerified === false ? 'E-posta Onay Bekliyor' : 'Doğrulandı'}
+                                  />
+                                )}
+                                {u.mustResetPassword && (
+                                  <StatusBadge tone="rose" label="Parola Yenileme Zorunlu" />
+                                )}
+                              </div>
+                              <p className="text-xs font-mono text-[#434655] dark:text-slate-400 break-words">
+                                {u.email || 'E-posta gizli'}
+                                {u.title ? ` · ${u.title}` : ''}
+                                {u.phone ? ` · ${u.phone}` : ''}
+                              </p>
+                              {fallbackUnitLabels.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                  {fallbackUnitLabels.map((b, i) => (
+                                    <span
+                                      key={`${u.id}-${i}`}
+                                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                                        b.kind === 'coord'
+                                          ? 'bg-blue-50 text-[#004AC6] dark:bg-blue-950/60 dark:text-blue-300'
+                                          : b.kind === 'resp'
+                                            ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                            : 'bg-[#EFECE4] text-[#434655] dark:bg-slate-800 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {b.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 sm:pl-12">
+                            {isGAD && u.id !== currentUser.id && rowStatus !== 'archived' ? (
+                              <select
+                                aria-label={`${u.fullName} kurumsal rolü`}
+                                value={u.globalRole}
+                                onChange={(e) => void handleGlobalRoleChange(u.id, e.target.value as GlobalRole)}
+                                className="px-2.5 py-1.5 text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                              >
+                                {Object.entries(GLOBAL_ROLE_LABELS).map(([k, v]) => (
+                                  <option key={k} value={k}>
+                                    {v}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <RoleBadge globalRole={u.globalRole} />
+                            )}
+
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => (isEditing ? setEditingUserId(null) : openEditUser(u))}
+                                title={`${u.fullName} profilini ve birimlerini düzenle`}
+                                aria-label={`${u.fullName} profilini düzenle`}
+                                className={`p-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                                  isEditing
+                                    ? 'border-[#004AC6] bg-[#004AC6] text-white'
+                                    : 'border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            {canManage && rowStatus === 'active' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUserStatusAction(u, 'freeze')}
+                                  title={`${u.fullName} hesabını dondur`}
+                                  className="px-2.5 py-1.5 rounded-xl border border-amber-200 dark:border-amber-900/60 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <PauseCircle className="w-3.5 h-3.5" />
+                                  Dondur
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleForcePasswordReset(u)}
+                                  title={`${u.fullName} için zorunlu parola sıfırlama`}
+                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <KeyRound className="w-3.5 h-3.5 text-[#004AC6]" />
+                                  Parola Sıfırla
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleRevokeSessions(u)}
+                                  title={`${u.fullName} aktif oturumlarını sonlandır`}
+                                  className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                                  aria-label={`${u.fullName} oturumlarını kapat`}
+                                >
+                                  <LogOut className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUserStatusAction(u, 'archive')}
+                                  title={`${u.fullName} hesabını ayrılanlar arşivine al`}
+                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                  Ayrılanlara Al
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setDeleteTarget(u);
+                                    setDeleteReason('');
+                                  }}
+                                  title={`${u.fullName} hesabını kaldır`}
+                                  aria-label={`${u.fullName} hesabını kaldır`}
+                                  className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+
+                            {canManage && rowStatus === 'frozen' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUserStatusAction(u, 'reactivate')}
+                                  className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <PlayCircle className="w-3.5 h-3.5" />
+                                  Aktifleştir
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUserStatusAction(u, 'archive')}
+                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                  Ayrılanlara Al
+                                </button>
+                              </>
+                            )}
+
+                            {canManage && rowStatus === 'archived' && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="email"
+                                  aria-label={`${u.fullName} geri alma e-postası`}
+                                  value={restoreEmailMap[u.id] ?? u.email ?? ''}
+                                  onChange={(e) =>
+                                    setRestoreEmailMap((prev) => ({ ...prev, [u.id]: e.target.value }))
+                                  }
+                                  placeholder="geri.alma@cagdasmuzik.com"
+                                  className="px-2.5 py-1 text-xs rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white w-44"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUserStatusAction(u, 'restore')}
+                                  className="px-2.5 py-1.5 rounded-xl bg-[#004AC6] text-white hover:bg-[#003DA5] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  Geri Al
+                                </button>
+                              </div>
                             )}
                           </div>
-                          <p className="text-xs font-mono text-[#434655] dark:text-slate-400 truncate">
-                            {u.email || 'E-posta gizli'} {u.title ? `· ${u.title}` : ''}
-                          </p>
-                          {unitBadges.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 mt-1.5">
-                              {unitBadges.map((b, i) => (
-                                <span
-                                  key={`${u.id}-${i}`}
-                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
-                                    b.kind === 'coord'
-                                      ? 'bg-blue-50 text-[#004AC6] dark:bg-blue-950/60 dark:text-blue-300'
-                                      : b.kind === 'resp'
-                                        ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                        : 'bg-[#F3F3F3] text-[#434655] dark:bg-slate-800 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {b.label}
-                                </span>
-                              ))}
-                            </div>
-                          )}
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                        {isGAD && u.id !== currentUser.id ? (
-                          <select
-                            aria-label={`${u.fullName} kurumsal rolü`}
-                            value={u.globalRole}
-                            onChange={(e) => void handleGlobalRoleChange(u.id, e.target.value as GlobalRole)}
-                            className="px-2.5 py-1.5 text-xs bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                        {/* Inline Profile & Unit Memberships Edit Drawer */}
+                        {isEditing && (
+                          <form
+                            onSubmit={(e) => void handleSaveEditUser(e, u)}
+                            className="p-4 rounded-2xl bg-[#F7F5F0] dark:bg-slate-900/70 border border-[#E5E1D8] dark:border-slate-800 space-y-3 text-xs"
                           >
-                            {Object.entries(GLOBAL_ROLE_LABELS).map(([k, v]) => (
-                              <option key={k} value={k}>
-                                {v}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <RoleBadge globalRole={u.globalRole} />
-                        )}
+                            <div className="flex items-center justify-between border-b border-[#E5E1D8] dark:border-slate-800 pb-2">
+                              <span className="font-bold text-[#1A1C1C] dark:text-white">
+                                Profil & Birim Üyeliklerini Düzenle — {u.fullName}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingUserId(null)}
+                                className="text-[#434655] hover:text-[#1A1C1C] cursor-pointer"
+                                aria-label="Düzenlemeyi kapat"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                                  Ad Soyad
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={editFullName}
+                                  onChange={(e) => setEditFullName(e.target.value)}
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                                  E-posta
+                                </label>
+                                <input
+                                  type="email"
+                                  required
+                                  disabled={rowStatus === 'archived'}
+                                  value={editEmail}
+                                  onChange={(e) => setEditEmail(e.target.value)}
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white disabled:opacity-50"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                                  Unvan
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editTitle}
+                                  onChange={(e) => setEditTitle(e.target.value)}
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                                  Telefon
+                                </label>
+                                <input
+                                  type="tel"
+                                  value={editPhone}
+                                  onChange={(e) => setEditPhone(e.target.value)}
+                                  placeholder="+90 5XX XXX XX XX"
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                                />
+                              </div>
+                              {isGAD && u.id !== currentUser.id && (
+                                <div>
+                                  <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
+                                    Kurumsal Rol
+                                  </label>
+                                  <select
+                                    value={editGlobalRole}
+                                    onChange={(e) => setEditGlobalRole(e.target.value as GlobalRole)}
+                                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                                  >
+                                    {Object.entries(GLOBAL_ROLE_LABELS).map(([k, v]) => (
+                                      <option key={k} value={k}>
+                                        {v}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                              {rowStatus !== 'archived' && canManageAccounts && (
+                                <label className="flex items-center gap-2 self-end pb-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={editEmailVerified}
+                                    onChange={(e) => setEditEmailVerified(e.target.checked)}
+                                    className="accent-[#004AC6]"
+                                  />
+                                  <span className="font-medium text-[#1A1C1C] dark:text-slate-200">
+                                    E-posta adresi doğrulanmış say
+                                  </span>
+                                </label>
+                              )}
+                            </div>
 
-                        {canDeleteThis && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteTarget(u);
-                              setDeleteReason('');
-                            }}
-                            title={`${u.fullName} hesabını kaldır`}
-                            aria-label={`${u.fullName} hesabını kaldır`}
-                            className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            {rowStatus !== 'archived' && canManageAccounts && (
+                              <div>
+                                <p className="font-semibold text-[#434655] dark:text-slate-300 mb-1.5">
+                                  Bağlı Koordinatörlük Üyelikleri
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                                  {activeUnits.map((un) => {
+                                    const checked = editUnitIds.includes(un.id);
+                                    return (
+                                      <label
+                                        key={un.id}
+                                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border cursor-pointer ${
+                                          checked
+                                            ? 'border-[#004AC6]/45 bg-[#004AC6]/[0.06] text-[#004AC6] dark:text-blue-300'
+                                            : 'border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-[#161B22] text-[#434655] dark:text-slate-300'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() =>
+                                            setEditUnitIds((prev) =>
+                                              prev.includes(un.id) ? prev.filter((id) => id !== un.id) : [...prev, un.id],
+                                            )
+                                          }
+                                          className="accent-[#004AC6]"
+                                        />
+                                        <span className="truncate">{un.name.replace(' Koordinatörlüğü', '')}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-1">
+                              <SecondaryButton className="h-8 px-3" onClick={() => setEditingUserId(null)}>
+                                Vazgeç
+                              </SecondaryButton>
+                              <PrimaryButton className="h-8 px-4" type="submit" disabled={savingEditUser}>
+                                {savingEditUser ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
+                              </PrimaryButton>
+                            </div>
+                          </form>
                         )}
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </SurfaceCard>
 
             {canManageAccounts && invitations.length > 0 && (

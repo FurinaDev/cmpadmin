@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import type { DashboardPersona, GlobalRole } from '../../domain/types.ts';
+import type { AccountStatus, DashboardPersona, GlobalRole } from '../../domain/types.ts';
 import { canManageInvitations } from '../../domain/governance.ts';
 import {
   canManageArtistPortal,
@@ -81,7 +81,7 @@ export function createAuthRouter(): Router {
       initialized: userCount > 0,
       authenticated: Boolean(activeUser),
       appName: 'ÇMP Core',
-      version: '2.6.0',
+      version: '2.7.0',
       organization: 'Çağdaş Müzik Platformu',
       timezone: 'Europe/Istanbul',
       googleOAuthConfigured,
@@ -168,14 +168,29 @@ export function createAuthRouter(): Router {
       globalRole: GlobalRole;
       title: string;
       isActive: number;
+      accountStatus?: AccountStatus;
+      emailVerified?: number;
+      mustResetPassword?: number;
     }>(
       `SELECT id, email, full_name AS fullName, password_hash AS passwordHash,
-              global_role AS globalRole, title, is_active AS isActive
+              global_role AS globalRole, title, is_active AS isActive,
+              account_status AS accountStatus, email_verified AS emailVerified,
+              must_reset_password AS mustResetPassword
        FROM users WHERE email = ?`,
       [String(email).trim().toLowerCase()],
     );
 
-    if (!row || !row.isActive || !verifyPassword(String(password), row.passwordHash)) {
+    if (!row || !verifyPassword(String(password), row.passwordHash)) {
+      return res.status(401).json({ error: 'E-posta veya parola hatalı.' });
+    }
+
+    const accountStatus: AccountStatus = (row.accountStatus || (row.isActive ? 'active' : 'archived')) as AccountStatus;
+    if (accountStatus === 'frozen') {
+      return res.status(403).json({
+        error: 'Hesabınız geçici olarak dondurulmuştur. Yönetici veya İnsan Kaynakları Koordinatörlüğü ile iletişime geçin.',
+      });
+    }
+    if (!row.isActive || accountStatus !== 'active') {
       return res.status(401).json({ error: 'E-posta veya parola hatalı.' });
     }
 
@@ -204,6 +219,9 @@ export function createAuthRouter(): Router {
         fullName: row.fullName,
         globalRole: row.globalRole,
         title: row.title,
+        accountStatus,
+        emailVerified: row.emailVerified !== undefined ? Boolean(row.emailVerified) : true,
+        mustResetPassword: Boolean(row.mustResetPassword),
       },
     });
   });
@@ -278,13 +296,40 @@ export function createAuthRouter(): Router {
     const tokenId = Number(row.id);
 
     await dbClient.transaction(async (tx) => {
-      await tx.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(String(newPassword)), userId]);
+      await tx.run('UPDATE users SET password_hash = ?, must_reset_password = 0 WHERE id = ?', [
+        hashPassword(String(newPassword)),
+        userId,
+      ]);
       await tx.run('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?', [utcNowSql(), tokenId]);
       await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [userId]);
     });
 
     await writeAuditLogAsync({ id: userId, fullName: row.fullName }, 'password_reset_completed', 'user', userId);
     return res.json({ ok: true, message: 'Parolanız güncellendi. Yeni parolanızla giriş yapabilirsiniz.' });
+  });
+
+  // Authenticated self password update (also clears forced must_reset_password flag)
+  router.post('/auth/change-password', requireAuth, authRateLimit(15, 60_000), async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { currentPassword, newPassword } = req.body ?? {};
+    if (!currentPassword || !newPassword || String(newPassword).length < 8) {
+      return res.status(400).json({ error: 'Mevcut parola ve en az 8 karakterli yeni parola zorunludur.' });
+    }
+
+    const row = await dbClient.get<{ passwordHash: string }>('SELECT password_hash AS passwordHash FROM users WHERE id = ?', [
+      user.id,
+    ]);
+    if (!row || !verifyPassword(String(currentPassword), row.passwordHash)) {
+      return res.status(400).json({ error: 'Mevcut parolanız hatalı.' });
+    }
+
+    await dbClient.run('UPDATE users SET password_hash = ?, must_reset_password = 0 WHERE id = ?', [
+      hashPassword(String(newPassword)),
+      user.id,
+    ]);
+
+    await writeAuditLogAsync(user, 'password_changed', 'user', user.id);
+    return res.json({ ok: true, message: 'Parolanız güvenli biçimde güncellendi.' });
   });
 
   // Honest Google OAuth endpoint (never faked)

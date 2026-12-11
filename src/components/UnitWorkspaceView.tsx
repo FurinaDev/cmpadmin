@@ -90,8 +90,11 @@ export function UnitWorkspaceView({
 
   const [newHrName, setNewHrName] = useState('');
   const [newHrEmail, setNewHrEmail] = useState('');
+  const [newHrTargetUnit, setNewHrTargetUnit] = useState(allUnits[0]?.slug || 'kurumsal-iletisim');
   const [newHrRole, setNewHrRole] = useState('');
   const [newHrNotes, setNewHrNotes] = useState('');
+  const [hrDecisionNotes, setHrDecisionNotes] = useState<Record<number, string>>({});
+  const [hrNotice, setHrNotice] = useState<string | null>(null);
 
   const [newRepTitle, setNewRepTitle] = useState('');
   const [newRepComposer, setNewRepComposer] = useState('');
@@ -179,12 +182,13 @@ export function UnitWorkspaceView({
   async function handleAddHrApp(e: React.FormEvent) {
     e.preventDefault();
     if (!newHrName.trim()) return;
+    setHrNotice(null);
     await apiRequest('/unit-modules/hr/applications', {
       method: 'POST',
       body: {
         applicantName: newHrName,
         applicantEmail: newHrEmail,
-        targetUnitSlug: 'kurumsal-iletisim',
+        targetUnitSlug: newHrTargetUnit || 'kurumsal-iletisim',
         roleInterest: newHrRole,
         notes: newHrNotes,
       },
@@ -193,14 +197,17 @@ export function UnitWorkspaceView({
     setNewHrEmail('');
     setNewHrRole('');
     setNewHrNotes('');
+    setHrNotice('Yeni gönüllü başvurusu kaydedildi.');
     await loadWorkspace();
   }
 
-  async function handleUpdateHrApp(id: number, patch: Record<string, unknown>) {
+  async function handleUpdateHrApp(id: number, patch: Record<string, unknown>, noticeMsg?: string) {
+    setHrNotice(null);
     await apiRequest(`/unit-modules/hr/applications/${id}`, {
       method: 'PATCH',
       body: patch,
     });
+    if (noticeMsg) setHrNotice(noticeMsg);
     await loadWorkspace();
   }
 
@@ -574,105 +581,203 @@ export function UnitWorkspaceView({
       {/* İNSAN KAYNAKLARI: CONFIDENTIAL VOLUNTEER APPLICATIONS */}
       {activeModule === 'hr_applications' && (
         <div className="space-y-4">
-          <div className="p-3.5 rounded border border-[#2E5A4C]/30 bg-[#F3F8F6] dark:bg-[#12201C] text-xs flex items-center gap-2 text-[#1F4237] dark:text-[#A7D7C5]">
+          <div className="p-3.5 rounded-xl border border-[#2E5A4C]/30 bg-[#F3F8F6] dark:bg-[#12201C] text-xs flex items-center gap-2 text-[#1F4237] dark:text-[#A7D7C5]">
             <Lock className="w-4 h-4 shrink-0" />
             <span>
               Gizli KVKK Alanı: Bu kayıtlar sunucu tarafından yalnızca İnsan Kaynakları Koordinatörlüğü ve Yürütme için doğrulanır.
             </span>
           </div>
 
+          {hrNotice && (
+            <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-800 dark:text-emerald-300">
+              {hrNotice}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <form
               onSubmit={handleAddHrApp}
-              className="lg:col-span-4 p-5 rounded border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-3 h-fit"
+              className="lg:col-span-4 p-5 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3 h-fit"
             >
-              <h2 className="font-bold text-lg">Yeni Gönüllü Başvurusu Kaydet</h2>
+              <h2 className="font-bold text-lg text-[#1A1C1C] dark:text-white">Yeni Gönüllü Başvurusu Kaydet</h2>
               <input
                 type="text"
                 required
                 value={newHrName}
                 onChange={(e) => setNewHrName(e.target.value)}
                 placeholder="Başvuran ad soyad"
-                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
+                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
               />
               <input
                 type="email"
                 value={newHrEmail}
                 onChange={(e) => setNewHrEmail(e.target.value)}
                 placeholder="E-posta"
-                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
+                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
               />
+              <div>
+                <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                  Hedef Koordinatörlük
+                </label>
+                <select
+                  value={newHrTargetUnit}
+                  onChange={(e) => setNewHrTargetUnit(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                >
+                  {(allUnits.length > 0 ? allUnits : [{ id: 0, slug: 'kurumsal-iletisim', name: 'Kurumsal İletişim Koordinatörlüğü' }]).map(
+                    (u) => (
+                      <option key={u.slug} value={u.slug}>
+                        {u.name}
+                      </option>
+                    ),
+                  )}
+                </select>
+              </div>
               <input
                 type="text"
                 value={newHrRole}
                 onChange={(e) => setNewHrRole(e.target.value)}
                 placeholder="İlgi alanı / rol (ör. Etkinlik Saha Gönüllüsü)"
-                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
+                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
               />
               <textarea
                 rows={2}
                 value={newHrNotes}
                 onChange={(e) => setNewHrNotes(e.target.value)}
                 placeholder="Değerlendirme notu..."
-                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
+                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
               />
               <button
                 type="submit"
-                className="w-full py-2 rounded bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-medium"
+                className="w-full py-2.5 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold cursor-pointer"
               >
                 Başvuruyu Kaydet
               </button>
             </form>
 
             <div className="lg:col-span-8 space-y-3">
-              {hrApps.map((app) => (
-                <div
-                  key={app.id}
-                  className="p-4 rounded border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-3"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium">{app.applicantName}</p>
-                      <p className="text-xs text-[#434655]">
-                        {app.roleInterest || 'Gönüllü Adayı'} · <span className="font-mono">{app.applicantEmail}</span>
-                      </p>
-                    </div>
-                    <select
-                      aria-label="Başvuru aşaması"
-                      value={app.stage}
-                      onChange={(e) => handleUpdateHrApp(app.id, { stage: e.target.value })}
-                      className="px-2.5 py-1 text-xs bg-[#F3F3F3] dark:bg-[#1E1E24] border border-[#E8E8E8] dark:border-slate-700 rounded"
-                    >
-                      {HR_STAGES.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {app.onboardingChecklist.length > 0 && (
-                    <div className="pt-2 border-t border-[#E8E8E8] dark:border-slate-800 space-y-1.5">
-                      <p className="text-[11px] font-mono uppercase text-[#434655]">Oryantasyon Kontrolü</p>
-                      {app.onboardingChecklist.map((item, idx) => (
-                        <label key={idx} className="flex items-center gap-2 text-xs cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={item.done}
-                            onChange={() => {
-                              const next = app.onboardingChecklist.map((c, i) =>
-                                i === idx ? { ...c, done: !c.done } : c,
-                              );
-                              void handleUpdateHrApp(app.id, { onboardingChecklist: next });
-                            }}
-                          />
-                          <span className={item.done ? 'line-through text-[#434655]' : ''}>{item.label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
+              {hrApps.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[#434655] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl bg-white dark:bg-[#161B22]">
+                  Henüz gönüllü başvurusu kaydı bulunmuyor.
                 </div>
-              ))}
+              ) : (
+                hrApps.map((app) => {
+                  const targetUnitLabel =
+                    allUnits.find((u) => u.slug === app.targetUnitSlug)?.name || app.targetUnitSlug || 'Belirtilmedi';
+                  const currentDecisionNote = hrDecisionNotes[app.id] ?? app.decisionNotes ?? '';
+                  return (
+                    <div
+                      key={app.id}
+                      className="p-4 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{app.applicantName}</p>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#EFECE4] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
+                              {targetUnitLabel}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">
+                            {app.roleInterest || 'Gönüllü Adayı'} · <span className="font-mono">{app.applicantEmail}</span>
+                          </p>
+                        </div>
+                        <select
+                          aria-label="Başvuru aşaması"
+                          value={app.stage}
+                          onChange={(e) =>
+                            void handleUpdateHrApp(app.id, { stage: e.target.value }, 'Başvuru aşaması güncellendi.')
+                          }
+                          className="px-2.5 py-1.5 text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                        >
+                          {HR_STAGES.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-[#E5E1D8] dark:border-slate-800 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                            Değerlendirmeye Atanan Sorumlu
+                          </label>
+                          <select
+                            aria-label={`${app.applicantName} sorumlu ataması`}
+                            value={app.assignedTo ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateHrApp(
+                                app.id,
+                                { assignedTo: e.target.value ? Number(e.target.value) : null },
+                                'Değerlendirici ataması kaydedildi.',
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700"
+                          >
+                            <option value="">Atanmadı</option>
+                            {users.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.fullName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                            Karar / Ön Değerlendirme Notu
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={currentDecisionNote}
+                              onChange={(e) =>
+                                setHrDecisionNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
+                              }
+                              placeholder="Görüşme / karar gerekçesi..."
+                              className="flex-1 px-2.5 py-1.5 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateHrApp(
+                                  app.id,
+                                  { decisionNotes: currentDecisionNote },
+                                  'Karar notu kaydedildi.',
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              Kaydet
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {app.onboardingChecklist.length > 0 && (
+                        <div className="pt-2 border-t border-[#E5E1D8] dark:border-slate-800 space-y-1.5">
+                          <p className="text-[11px] font-mono uppercase text-[#434655]">Oryantasyon Kontrolü</p>
+                          {app.onboardingChecklist.map((item, idx) => (
+                            <label key={idx} className="flex items-center gap-2 text-xs cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={item.done}
+                                onChange={() => {
+                                  const next = app.onboardingChecklist.map((c, i) =>
+                                    i === idx ? { ...c, done: !c.done } : c,
+                                  );
+                                  void handleUpdateHrApp(app.id, { onboardingChecklist: next });
+                                }}
+                              />
+                              <span className={item.done ? 'line-through text-[#434655]' : ''}>{item.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

@@ -152,6 +152,36 @@ export function canDeleteTargetUser(
   return { allowed: true };
 }
 
+export function canManageTargetUser(
+  ctx: AuthzContext,
+  targetUser: { id: number; globalRole: GlobalRole },
+  intent: 'edit_profile' | 'status_change' | 'security_action' = 'edit_profile',
+): ValidationResult {
+  if (!canManageUsers(ctx)) {
+    return {
+      allowed: false,
+      reason:
+        'Kullanıcı yaşam döngüsü ve profil yönetimi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörü / Sorumlusuna aittir.',
+    };
+  }
+  if (intent === 'status_change' && targetUser.id === ctx.actor.id) {
+    return {
+      allowed: false,
+      reason: 'Kendi aktif kullanıcı hesabınızı donduramaz veya arşivleyemezsiniz.',
+    };
+  }
+  if (
+    (targetUser.globalRole === 'general_artistic_director' || targetUser.globalRole === 'secretary_general') &&
+    ctx.actor.globalRole !== 'general_artistic_director'
+  ) {
+    return {
+      allowed: false,
+      reason: 'Genel Sanat Yönetmeni veya Genel Sekreter hesabı üzerinde değişiklik yalnızca Genel Sanat Yönetmeni tarafından yapılabilir.',
+    };
+  }
+  return { allowed: true };
+}
+
 /**
  * Full user directory with emails/skills is restricted to executives, coordinators, and HR/officers
  * with `view_members`. Standard members only see public collaboration directory (id, fullName, title, globalRole).

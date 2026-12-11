@@ -75,9 +75,11 @@ test('Database Configuration & MySQL Safety Guarantees', async (t) => {
     assert.match(adapted, /UTC_TIMESTAMP\(\)/i);
   });
 
-  await t.test('validates all MySQL migrations (including 004_unified_enterprise_platform) use InnoDB and utf8mb4_unicode_ci', () => {
-    assert.ok(MYSQL_MIGRATIONS.length >= 4);
+  await t.test('validates all MySQL migrations (001 through 006) use InnoDB and utf8mb4_unicode_ci', () => {
+    assert.ok(MYSQL_MIGRATIONS.length >= 6);
     assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '004_unified_enterprise_platform'));
+    assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '005_v260_connect_meetings_google_workspace'));
+    assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '006_v270_user_lifecycle_and_unified_timeline'));
     for (const mig of MYSQL_MIGRATIONS) {
       assert.ok(mig.statements.length > 0);
       for (const stmt of mig.statements) {

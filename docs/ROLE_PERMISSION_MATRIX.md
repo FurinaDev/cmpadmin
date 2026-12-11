@@ -19,4 +19,7 @@
 | CMP Connect Birim Kanalları | Denetim | Denetim | Kendi birimi | Kendi birimi | Kendi birimi | Hayır | Hayır |
 | Direkt & Grup Mesajları | Yalnız katılımcı | Yalnız katılımcı | Yalnız katılımcı | Yalnız katılımcı | Yalnız katılımcı | Yalnız katılımcı | Yalnız katılımcı |
 | Ensemble Tam Partitür & Tüm Partiler | Evet | Özet | Sanat Koord: Evet | Hayır | Hayır | Şef/Kütüphaneci: Evet, İcracı: **Yalnız kendi partisi** | Hayır |
+| Kurumsal İlerleme Çizelgesi (`/timeline`) | Evet | Evet | Kendi birimi + çapraz görevler | Kendi birimi + çapraz görevler | Kendi birimi + atanan görevler | Atanan görev/etkinlikler | Okuma (proje & açık çağrılar) |
+| Kullanıcı Profili, Birim Atama & Yaşam Döngüsü (`freeze`/`archive`/`reset`) | Evet (Tüm hesaplar) | Evet (GSY/GS hariç) | Yalnız İK Koord (GSY/GS hariç) | Yalnız İK Sorumlusu (GSY/GS hariç) | Hayır | Hayır | Hayır |
 | Denetim Kayıtları (`/api/audit`) | Evet | Evet | Hayır | Hayır | Hayır | Hayır | Hayır |
+

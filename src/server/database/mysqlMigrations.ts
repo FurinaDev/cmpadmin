@@ -1652,6 +1652,22 @@ export const MYSQL_MIGRATIONS: MysqlMigration[] = [
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ],
   },
+  {
+    version: '006_v270_user_lifecycle_and_unified_timeline',
+    description: 'User account lifecycle statuses, password reset flags, and structured HR/open-call intake review fields',
+    statements: [
+      `ALTER TABLE users ADD COLUMN account_status VARCHAR(24) NOT NULL DEFAULT 'active'`,
+      `ALTER TABLE users ADD COLUMN email_verified TINYINT(1) NOT NULL DEFAULT 1`,
+      `ALTER TABLE users ADD COLUMN must_reset_password TINYINT(1) NOT NULL DEFAULT 0`,
+      `ALTER TABLE users ADD COLUMN frozen_at DATETIME NULL`,
+      `ALTER TABLE users ADD COLUMN archived_at DATETIME NULL`,
+      `ALTER TABLE users ADD COLUMN archived_email VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE hr_applications ADD COLUMN assigned_to BIGINT UNSIGNED NULL`,
+      `ALTER TABLE hr_applications ADD COLUMN decision_notes TEXT NULL`,
+      `ALTER TABLE open_call_submissions ADD COLUMN assigned_to BIGINT UNSIGNED NULL`,
+      `ALTER TABLE open_call_submissions ADD COLUMN decision_notes TEXT NULL`,
+    ],
+  },
 ];
 
 async function mysqlColumnExists(client: DbClient, tableName: string, columnName: string): Promise<boolean> {

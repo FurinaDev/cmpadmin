@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, getStoredToken } from '../lib/api.ts';
+import type { UserSummary } from '../domain/types.ts';
 
 export type EnterpriseSection =
   | 'contracts'
@@ -144,8 +145,10 @@ const STATUS_TR: Record<string, string> = {
   closed: 'Kapatıldı',
   mitigated: 'Azaltıldı',
   submitted: 'Gönderildi',
+  blind_review: 'Kör İnceleme',
   shortlisted: 'Ön Eleme',
   selected: 'Seçildi',
+  declined: 'Uygun Görülmedi',
   assigned: 'Atandı',
   confirmed: 'Onaylandı',
   completed: 'Tamamlandı',
@@ -156,11 +159,18 @@ const STATUS_TR: Record<string, string> = {
   normal: 'Normal',
 };
 
-export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSection }) {
+export function EnterpriseModulesWorkspace({
+  section,
+  users = [],
+}: {
+  section: EnterpriseSection;
+  users?: UserSummary[];
+}) {
   const meta = SECTION_META[section];
   const Icon = meta.icon;
 
   const [items, setItems] = useState<any[]>([]);
+  const [openCallsList, setOpenCallsList] = useState<any[]>([]);
   const [customFields, setCustomFields] = useState<any[]>([]);
   const [savedViews, setSavedViews] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -185,6 +195,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
   const [editStatus, setEditStatus] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editAssignedTo, setEditAssignedTo] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
 
   // Common infrastructure extras (templates section)
@@ -213,6 +224,11 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
         return list;
       }
       const res = await apiFetch<any>(ENDPOINT_MAP[section]);
+      if (section === 'open_calls') {
+        setOpenCallsList(Array.isArray(res.openCalls) ? res.openCalls : Array.isArray(res.calls) ? res.calls : []);
+      } else {
+        setOpenCallsList([]);
+      }
       const list =
         res.items ||
         res.contracts ||
@@ -279,9 +295,11 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
         };
       } else if (section === 'open_calls') {
         payload = {
-          callTitle: title.trim(),
-          workTitle: secondary.trim() || title.trim(),
-          category: tertiary.trim() || 'oda_muzigi',
+          title: title.trim(),
+          summary: secondary.trim(),
+          category: 'composer_call',
+          deadline: dateField || '',
+          status: 'open',
         };
       } else if (section === 'production_lifecycle') {
         payload = {
@@ -365,6 +383,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
     setEditTitle(
       item.title ||
         item.subject ||
+        item.work_title ||
         item.call_title ||
         item.callTitle ||
         item.shift_title ||
@@ -372,7 +391,8 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
         item.name ||
         '',
     );
-    setEditStatus(item.status || item.severity || 'active');
+    setEditStatus(item.status || item.severity || (section === 'open_calls' ? 'submitted' : 'active'));
+    setEditAssignedTo(item.assigned_to ? String(item.assigned_to) : '');
     setEditAmount(
       String(
         item.value_try ??
@@ -384,7 +404,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
           '',
       ),
     );
-    setEditNotes(item.notes || item.mitigation_plan || item.description || item.rights_status || '');
+    setEditNotes(item.decision_notes || item.notes || item.mitigation_plan || item.description || item.rights_status || '');
   };
 
   const handleSaveEdit = async (item: any) => {
@@ -392,6 +412,21 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
     setError(null);
     setNotice(null);
     try {
+      if (section === 'open_calls') {
+        await apiFetch(`/artist-portal/open-calls/${item.open_call_id}/submissions/${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: editStatus,
+            assignedTo: editAssignedTo ? Number(editAssignedTo) : null,
+            decisionNotes: editNotes,
+          }),
+        });
+        await loadData();
+        setEditingId(null);
+        setNotice('Başvuru değerlendirme ataması ve karar notu kaydedildi.');
+        return;
+      }
+
       const body: Record<string, unknown> = {};
       if (section === 'contracts') {
         body.title = editTitle.trim();
@@ -421,10 +456,6 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
       } else if (section === 'volunteers') {
         body.shiftTitle = editTitle.trim();
         body.status = editStatus;
-      } else if (section === 'open_calls') {
-        body.status = editStatus;
-        if (editAmount !== '') body.juryScore = Number(editAmount);
-        body.juryNotes = editNotes;
       } else if (section === 'production_lifecycle') {
         body.title = editTitle.trim();
         body.status = editStatus;
@@ -580,11 +611,11 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
   };
 
   const inputClass =
-    'text-xs bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl px-3 py-2.5 text-[#1A1C1C] dark:text-slate-100 focus:outline-none focus:border-[#004AC6]';
+    'text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl px-3 py-2.5 text-[#1A1C1C] dark:text-slate-100 focus:outline-none focus:border-[#004AC6]';
 
   return (
     <div className="space-y-6 cmp-enter">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#E8E8E8] dark:border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#E5E1D8] dark:border-slate-800">
         <div>
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#004AC6] dark:text-blue-400">
             {meta.eyebrow}
@@ -598,7 +629,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
         <button
           type="button"
           onClick={() => void loadData()}
-          className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-slate-200 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           Yenile
@@ -620,9 +651,11 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
       {/* Domain-Specific Inline Creation Form */}
       <form
         onSubmit={handleCreate}
-        className="bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+        className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
       >
-        <h2 className="text-sm font-bold text-[#1A1C1C] dark:text-white">Yeni Kayıt Ekle</h2>
+        <h2 className="text-sm font-bold text-[#1A1C1C] dark:text-white">
+          {section === 'open_calls' ? 'Yeni Açık Çağrı Oluştur' : 'Yeni Kayıt Ekle'}
+        </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <input
             type="text"
@@ -661,7 +694,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                         : section === 'media_archive'
                           ? 'Tür (audio / video / photo / booklet)...'
                           : section === 'open_calls'
-                            ? 'Başvuru eser adı...'
+                            ? 'Çağrı kapsamı / özeti...'
                             : 'Kategori / Detay...'
             }
             className={inputClass}
@@ -755,9 +788,13 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                 )}
               </select>
             )}
-            {(section === 'volunteers' || section === 'production_lifecycle' || section === 'media_archive') && (
+            {(section === 'volunteers' ||
+              section === 'production_lifecycle' ||
+              section === 'media_archive' ||
+              section === 'open_calls') && (
               <input
                 type="date"
+                aria-label="Tarih / Son Başvuru"
                 value={dateField}
                 onChange={(e) => setDateField(e.target.value)}
                 className={`${inputClass} font-mono w-36`}
@@ -775,25 +812,61 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
         </div>
       </form>
 
+      {section === 'open_calls' && openCallsList.length > 0 && (
+        <div className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-[#E5E1D8] dark:border-slate-800 bg-[#F7F5F0] dark:bg-slate-900/60 flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
+              Yayındaki Açık Çağrılar ({openCallsList.length})
+            </span>
+          </div>
+          <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
+            {openCallsList.map((call) => (
+              <div key={call.id} className="p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{call.title}</p>
+                  <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">
+                    {call.category} · {call.deadline ? `Son tarih: ${call.deadline}` : 'Tarih belirtilmedi'} ·{' '}
+                    {call.submission_count ?? 0} başvuru
+                  </p>
+                  {call.summary && <p className="text-xs text-[#434655] dark:text-slate-400 mt-1">{call.summary}</p>}
+                </div>
+                <button
+                  type="button"
+                  disabled={busyId === call.id}
+                  aria-label={`${call.title} açık çağrısını sil`}
+                  onClick={() => void handleDelete(call.id)}
+                  className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Records List with Edit & Delete */}
-      <div className="bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-800 rounded-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E8E8E8] dark:border-slate-800 flex items-center justify-between bg-[#F9F9F9] dark:bg-slate-900/60">
+      <div className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E5E1D8] dark:border-slate-800 flex items-center justify-between bg-[#F7F5F0] dark:bg-slate-900/60">
           <span className="text-xs font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
-            Kayıtlı Öğeler ({items.length})
+            {section === 'open_calls' ? `Kör Jüri Başvuruları (${items.length})` : `Kayıtlı Öğeler (${items.length})`}
           </span>
         </div>
         {loading ? (
           <div className="p-8 text-center text-sm text-[#434655] dark:text-slate-400">Veriler yükleniyor...</div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#434655] dark:text-slate-400">
-            Bu modülde henüz kayıt bulunmuyor. Yukarıdaki formdan gerçek kurumsal kayıt oluşturabilirsiniz.
+            {section === 'open_calls'
+              ? 'Açık çağrılara henüz başvuru gönderilmemiş.'
+              : 'Bu modülde henüz kayıt bulunmuyor. Yukarıdaki formdan gerçek kurumsal kayıt oluşturabilirsiniz.'}
           </div>
         ) : (
-          <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
+          <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
             {items.map((item) => {
               const displayTitle =
                 item.title ||
                 item.subject ||
+                item.work_title ||
                 item.call_title ||
                 item.callTitle ||
                 item.shift_title ||
@@ -807,8 +880,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                 item.volunteer_name ||
                 item.volunteerName ||
                 item.period ||
-                item.work_title ||
-                item.workTitle ||
+                item.instrumentation ||
                 item.media_type ||
                 '';
               const stageNum = Number(item.stageIndex || item.stage_index || 0);
@@ -817,34 +889,62 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
               return (
                 <div
                   key={item.id}
-                  className="p-4 sm:px-5 flex flex-col gap-3 hover:bg-[#F9F9F9] dark:hover:bg-slate-900/40 transition-colors"
+                  className="p-4 sm:px-5 flex flex-col gap-3 hover:bg-[#F7F5F0] dark:hover:bg-slate-900/40 transition-colors"
                 >
                   {isEditing ? (
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-center">
-                      <input
-                        type="text"
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className={inputClass}
-                      />
+                      {section === 'open_calls' ? (
+                        <select
+                          aria-label="Değerlendirici ataması"
+                          value={editAssignedTo}
+                          onChange={(e) => setEditAssignedTo(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">Değerlendirici Atanmadı</option>
+                          {users.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className={inputClass}
+                        />
+                      )}
                       <select
                         value={editStatus}
                         onChange={(e) => setEditStatus(e.target.value)}
                         className={inputClass}
                       >
-                        <option value="draft">Taslak</option>
-                        <option value="active">Aktif</option>
-                        <option value="in_progress">İşlemde</option>
-                        <option value="approved">Onaylandı</option>
-                        <option value="completed">Tamamlandı</option>
-                        <option value="resolved">Çözüldü</option>
-                        <option value="closed">Kapatıldı</option>
+                        {section === 'open_calls' ? (
+                          <>
+                            <option value="submitted">Gönderildi</option>
+                            <option value="blind_review">Kör İnceleme</option>
+                            <option value="shortlisted">Ön Eleme</option>
+                            <option value="selected">Seçildi</option>
+                            <option value="declined">Uygun Görülmedi</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="draft">Taslak</option>
+                            <option value="active">Aktif</option>
+                            <option value="in_progress">İşlemde</option>
+                            <option value="approved">Onaylandı</option>
+                            <option value="completed">Tamamlandı</option>
+                            <option value="resolved">Çözüldü</option>
+                            <option value="closed">Kapatıldı</option>
+                          </>
+                        )}
                       </select>
                       <input
                         type="text"
                         value={editNotes}
                         onChange={(e) => setEditNotes(e.target.value)}
-                        placeholder="Not / açıklama..."
+                        placeholder={section === 'open_calls' ? 'Karar / Jüri notu...' : 'Not / açıklama...'}
                         className={inputClass}
                       />
                       <div className="flex items-center gap-2 justify-end">
@@ -859,7 +959,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="p-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-[#434655] cursor-pointer"
+                          className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] cursor-pointer"
                           aria-label="Düzenlemeyi iptal et"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -872,7 +972,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{displayTitle}</span>
                           {item.status && (
-                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F3F3F3] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#EFECE4] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
                               {STATUS_TR[item.status] || item.status}
                             </span>
                           )}
@@ -881,14 +981,16 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                               {STATUS_TR[item.severity] || item.severity}
                             </span>
                           )}
-                          {item.anonymous_code && (
+                          {(item.blind_code || item.anonymous_code) && (
                             <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-[#004AC6] dark:text-blue-300">
-                              Kör Kod: {item.anonymous_code}
+                              Kör Kod: {item.blind_code || item.anonymous_code}
                             </span>
                           )}
                         </div>
                         <p className="text-xs text-[#434655] dark:text-slate-400 tabular-nums">
                           {displaySub}
+                          {item.assigned_name ? ` · Sorumlu: ${item.assigned_name}` : ''}
+                          {item.avg_score ? ` · Ort. Puan: ${item.avg_score} (${item.eval_count ?? 0} jüri)` : ''}
                           {item.planned_amount !== undefined && item.planned_amount !== null
                             ? ` · Planlanan: ${Number(item.planned_amount).toLocaleString('tr-TR')} TRY`
                             : ''}
@@ -900,6 +1002,11 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                             : ''}
                           {item.rights_status ? ` · Haklar: ${item.rights_status}` : ''}
                         </p>
+                        {item.decision_notes && (
+                          <p className="text-xs text-[#1A1C1C] dark:text-slate-300">
+                            Karar Notu: {item.decision_notes}
+                          </p>
+                        )}
                         {section === 'production_lifecycle' && stageNum > 0 && (
                           <div className="pt-1.5 space-y-1">
                             <div className="flex items-center justify-between text-[11px] text-[#434655] dark:text-slate-400">
@@ -908,7 +1015,7 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                               </span>
                               <span className="font-mono tabular-nums">{stageNum} / 13</span>
                             </div>
-                            <div className="w-64 max-w-full h-1.5 bg-[#F3F3F3] dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div className="w-64 max-w-full h-1.5 bg-[#EFECE4] dark:bg-slate-800 rounded-full overflow-hidden">
                               <div
                                 className="h-full bg-[#004AC6] rounded-full transition-all"
                                 style={{ width: `${Math.round((stageNum / 13) * 100)}%` }}
@@ -933,19 +1040,21 @@ export function EnterpriseModulesWorkspace({ section }: { section: EnterpriseSec
                           type="button"
                           aria-label={`${displayTitle} düzenle`}
                           onClick={() => startEdit(item)}
-                          className="p-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer"
+                          className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyId === item.id}
-                          aria-label={`${displayTitle} sil`}
-                          onClick={() => void handleDelete(item.id)}
-                          className="p-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {section !== 'open_calls' && (
+                          <button
+                            type="button"
+                            disabled={busyId === item.id}
+                            aria-label={`${displayTitle} sil`}
+                            onClick={() => void handleDelete(item.id)}
+                            className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}

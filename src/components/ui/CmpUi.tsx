@@ -17,7 +17,7 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E8E8E8] dark:border-slate-800">
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E5E1D8] dark:border-slate-800">
       <div className="min-w-0">
         {eyebrow && (
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.15em] text-[#004AC6] dark:text-blue-400">
@@ -69,7 +69,7 @@ export function SurfaceCard({
 }) {
   return (
     <div
-      className={`rounded-2xl bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-800 ${
+      className={`rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 ${
         padded ? 'p-4 sm:p-5' : ''
       } ${className}`}
     >
@@ -105,7 +105,7 @@ export function SecondaryButton({
     <button
       type={type}
       {...props}
-      className={`h-9 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 disabled:opacity-50 text-[#1A1C1C] dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cmp-interactive cursor-pointer ${className}`}
+      className={`h-9 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 hover:bg-[#EFECE4]/60 dark:hover:bg-slate-800 disabled:opacity-50 text-[#1A1C1C] dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cmp-interactive cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -238,10 +238,10 @@ export function DataTable({
   isEmpty?: boolean;
 }) {
   return (
-    <div className="rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22] overflow-x-auto">
+    <div className="rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
-          <tr className="border-b border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9] dark:bg-slate-900/60 text-[11px] font-mono uppercase tracking-wider text-[#434655] dark:text-slate-400">
+          <tr className="border-b border-[#E5E1D8] dark:border-slate-800 bg-[#F7F5F0] dark:bg-slate-900/60 text-[11px] font-mono uppercase tracking-wider text-[#4A4E5A] dark:text-slate-400">
             {headers.map((h) => (
               <th key={h} className="py-3 px-4 font-semibold whitespace-nowrap">
                 {h}
@@ -249,7 +249,7 @@ export function DataTable({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#E8E8E8] dark:divide-slate-800 text-xs">
+        <tbody className="divide-y divide-[#E5E1D8] dark:divide-slate-800 text-xs">
           {isEmpty ? (
             <tr>
               <td colSpan={headers.length} className="py-10 px-4 text-center text-[#434655] dark:text-slate-400">
@@ -331,7 +331,7 @@ export function RoleBadge({
   if (isGAD) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-rose-400/70 bg-gradient-to-r from-[#B91C1C] via-[#DC2626] to-[#991B1B] text-white shadow-[0_0_12px_rgba(220,38,38,0.42)] cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-rose-400/70 bg-gradient-to-r from-[#B91C1C] via-[#DC2626] to-[#991B1B] text-white shadow-xs ${pad}`}
       >
         <span className="material-symbols-outlined text-[12px]">workspace_premium</span>
         <span>{effectiveLabel}</span>
@@ -341,7 +341,7 @@ export function RoleBadge({
   if (isSG) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-slate-700 bg-[#0C1527] text-blue-100 shadow-xs cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-slate-700 bg-[#0C1527] text-blue-100 shadow-xs ${pad}`}
       >
         <span className="material-symbols-outlined text-[12px] text-blue-300">gavel</span>
         <span>{effectiveLabel}</span>
@@ -351,7 +351,7 @@ export function RoleBadge({
   if (isCoordinator) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-[#004AC6] dark:text-blue-300 cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-[#004AC6] dark:text-blue-300 ${pad}`}
       >
         <span>{effectiveLabel}</span>
       </span>
@@ -360,7 +360,7 @@ export function RoleBadge({
   if (isResponsible) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 ${pad}`}
       >
         <span>{effectiveLabel}</span>
       </span>
@@ -369,7 +369,7 @@ export function RoleBadge({
   if (isEnsemble) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 ${pad}`}
       >
         <span className="material-symbols-outlined text-[12px]">music_note</span>
         <span>{effectiveLabel}</span>
@@ -379,7 +379,7 @@ export function RoleBadge({
   if (isAdvisory) {
     return (
       <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 cmp-badge-hover ${pad}`}
+        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 ${pad}`}
       >
         <span>{effectiveLabel}</span>
       </span>
@@ -440,7 +440,7 @@ export function RecognitionBadgeEmblem({
 
   return (
     <div
-      className="inline-flex items-center justify-center shrink-0 cmp-badge-hover"
+      className="inline-flex items-center justify-center shrink-0"
       title={`${name}${category ? ` · ${category}` : ''}`}
       style={{ width: size, height: size }}
     >

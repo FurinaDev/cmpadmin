@@ -40,7 +40,8 @@ export type AppSection =
   | 'strategy'
   | 'risks'
   | 'helpdesk'
-  | 'templates';
+  | 'templates'
+  | 'timeline';
 
 export interface ParsedRoute {
   section: AppSection;
@@ -54,6 +55,7 @@ const PATH_TO_SECTION: Record<string, AppSection> = {
   dashboard: 'overview',
   overview: 'overview',
   tasks: 'tasks',
+  timeline: 'timeline',
   connect: 'connect',
   projects: 'projects',
   events: 'events',
@@ -213,4 +215,5 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   risks: 'Risk & Uyum Kayıtları',
   helpdesk: 'İç Destek Merkezi',
   templates: 'Şablon, Özel Alan & Dışa Aktarım',
+  timeline: 'Kurumsal İlerleme',
 };

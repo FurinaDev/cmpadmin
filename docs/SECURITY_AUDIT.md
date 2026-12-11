@@ -39,6 +39,8 @@
 | `GET/POST/PATCH /api/hr/*` | Confidential applicant records and evaluations strictly restricted to GAD, SG, and active HR Coordination Unit (`insan-kaynaklari`) members. |
 | `GET/POST /api/mail/*` | Unit mailboxes strictly restricted to members of the owning unit (and GAD/SG for `sekreterya@`). Outgoing external send requires explicit coordinator/executive approval. |
 | `GET /api/search` | Applies the exact same per-domain authorization predicates across tasks, units, resolutions, documents, announcements, projects, events, and CMP Connect messages. |
+| `GET /api/timeline` | Requires internal user (`external_collaborator` receives `403`). Aggregates projects, tasks, events, and artistic open calls filtered by `canAccessUnitWorkspace` and `canAccessTask`. Never includes `hr_applications` applicant PII (only aggregate stage counts for `canAccessHrRecords` callers). |
+| `PATCH /api/users/:id`, `PATCH /api/users/:id/status`, `POST /api/users/:id/force-password-reset`, `POST /api/users/:id/revoke-sessions` | Enforces `canManageTargetUser`: restricted to GAD, SG, active HR Coordinator, and active HR Responsible. Non-GAD actors are blocked (`403`) from modifying GAD or SG accounts; self-freeze/self-archive is denied (`403`). `freeze`/`archive`/`revoke-sessions` purge `user_sessions`; `archive` also terminates coordinator/responsible offices, memberships, and channel memberships atomically and writes `audit_logs`. |
 | `POST /api/ai/assist` | Context retrieval runs exclusively through the caller's authorized read queries. Never retrieves HR confidential records, private DMs, or unassigned score parts for unauthorized callers. |
 
 ---

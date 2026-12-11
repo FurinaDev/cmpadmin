@@ -560,6 +560,49 @@ export function createFundingArtistAccessibilityRouter(): Router {
     return res.status(201).json({ id: r.lastInsertRowid, blindCode });
   });
 
+  router.patch('/artist-portal/open-calls/:id/submissions/:subId', requireAuth, requireInternalUser, async (req: AuthedRequest, res) => {
+    if (!canManageArtistPortal(req.authz!)) {
+      return res.status(403).json({ error: 'Açık çağrı başvurularını değerlendirme yetkisi Sanat Yönetimi ve Yürütmeye aittir.' });
+    }
+    const callId = Number(req.params.id);
+    const subId = Number(req.params.subId);
+    const { status, assignedTo, decisionNotes } = req.body ?? {};
+    const validStatuses = ['submitted', 'blind_review', 'shortlisted', 'selected', 'declined'];
+    if (status && !validStatuses.includes(status)) {
+      return res.status(400).json({ error: 'Geçersiz başvuru durumu.' });
+    }
+
+    const existing = await dbClient.get<{ id: number }>(
+      'SELECT id FROM open_call_submissions WHERE id = ? AND open_call_id = ?',
+      [subId, callId],
+    );
+    if (!existing) {
+      return res.status(404).json({ error: 'Başvuru kaydı bulunamadı.' });
+    }
+
+    await dbClient.run(
+      `UPDATE open_call_submissions
+       SET status = COALESCE(?, status),
+           assigned_to = CASE WHEN ? = 1 THEN ? ELSE assigned_to END,
+           decision_notes = COALESCE(?, decision_notes)
+       WHERE id = ? AND open_call_id = ?`,
+      [
+        status || null,
+        assignedTo !== undefined ? 1 : 0,
+        assignedTo ? Number(assignedTo) : null,
+        decisionNotes !== undefined ? String(decisionNotes) : null,
+        subId,
+        callId,
+      ],
+    );
+
+    await writeAuditLogAsync(req.user!, 'open_call.submission.updated', 'open_call_submission', subId, {
+      callId,
+      status: status || undefined,
+    });
+    return res.json({ ok: true });
+  });
+
   // ==========================================================================
   // 3. CMP ACCESSIBILITY CENTER
   // ==========================================================================

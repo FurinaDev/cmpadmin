@@ -1167,5 +1167,229 @@ describe('ÇMP Core HTTP Security, Isolation & Governance Integration Tests', ()
     });
     assert.equal(sgDel.status, 200);
   });
+
+  it('enforces v2.7.0 user lifecycle transitions, profile/unit sync, password reset clearing, and unified timeline isolation', async () => {
+    // 1. Create a disposable internal user and an external collaborator
+    const createdUser = await httpJson('/api/users', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        fullName: 'Yaşam Döngüsü Test Üyesi',
+        email: 'lifecycle.member@cagdasmuzik.com',
+        password: 'LifecyclePassword123!',
+        globalRole: 'member',
+        title: 'Sanat Asistanı',
+        phone: '+90 555 111 22 33',
+        unitIds: [commsUnitId],
+      },
+    });
+    assert.equal(createdUser.status, 201);
+    const targetId = Number(createdUser.json.id);
+
+    const extCreated = await httpJson('/api/users', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        fullName: 'Dış Sanatçı Timeline Test',
+        email: 'ext.timeline@cagdasmuzik.com',
+        password: 'ExtPassword123!',
+        globalRole: 'external_collaborator',
+      },
+    });
+    assert.equal(extCreated.status, 201);
+    const extLogin = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'ext.timeline@cagdasmuzik.com', password: 'ExtPassword123!' },
+    });
+    assert.equal(extLogin.status, 200);
+    const extToken = extLogin.json.token as string;
+
+    // 2. PATCH /api/users/:id updates profile & syncs unitIds; non-GAD cannot patch GAD/SG
+    const patchRes = await httpJson(`/api/users/${targetId}`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: {
+        fullName: 'Güncel Yaşam Döngüsü Üyesi',
+        phone: '+90 555 999 88 77',
+        title: 'Koordinasyon Uzmanı',
+        emailVerified: false,
+        unitIds: [sanatUnitId],
+      },
+    });
+    assert.equal(patchRes.status, 200);
+
+    const usersAfterPatch = await httpJson('/api/users?status=active', { token: gadToken });
+    assert.equal(usersAfterPatch.status, 200);
+    const updatedUser = (usersAfterPatch.json.users as any[]).find((u) => Number(u.id) === targetId);
+    assert.ok(updatedUser);
+    assert.equal(updatedUser.fullName, 'Güncel Yaşam Döngüsü Üyesi');
+    assert.equal(updatedUser.phone, '+90 555 999 88 77');
+    assert.equal(updatedUser.emailVerified, false);
+    assert.deepEqual(updatedUser.unitIds, [sanatUnitId]);
+
+    // Non-GAD SG cannot patch GAD profile
+    const sgUser = (usersAfterPatch.json.users as any[]).find((u) => u.globalRole === 'secretary_general');
+    const gadUser = (usersAfterPatch.json.users as any[]).find((u) => u.globalRole === 'general_artistic_director');
+    assert.ok(gadUser);
+    const memberPatchGad = await httpJson(`/api/users/${gadUser.id}`, {
+      method: 'PATCH',
+      token: commsMemberToken,
+      body: { fullName: 'Yetkisiz Değişiklik' },
+    });
+    assert.equal(memberPatchGad.status, 403);
+    if (sgUser) {
+      const sgLoginRes = await httpJson('/api/auth/login', {
+        method: 'POST',
+        body: { email: sgUser.email, password: 'SgPassword123!' },
+      });
+      if (sgLoginRes.status === 200) {
+        const sgPatchGad = await httpJson(`/api/users/${gadUser.id}`, {
+          method: 'PATCH',
+          token: sgLoginRes.json.token,
+          body: { fullName: 'Yetkisiz SG Değişikliği' },
+        });
+        assert.equal(sgPatchGad.status, 403);
+      }
+    }
+
+    // 3. Log in as target user, then freeze -> existing session 401 & login 403 -> reactivate -> login 200
+    const userLogin1 = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'lifecycle.member@cagdasmuzik.com', password: 'LifecyclePassword123!' },
+    });
+    assert.equal(userLogin1.status, 200);
+    const activeToken = userLogin1.json.token as string;
+
+    const freezeRes = await httpJson(`/api/users/${targetId}/status`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: { action: 'freeze', reason: 'Geçici izin dondurma testi' },
+    });
+    assert.equal(freezeRes.status, 200);
+    assert.equal(freezeRes.json.accountStatus, 'frozen');
+
+    const frozenSessionMe = await httpJson('/api/auth/me', { token: activeToken });
+    assert.equal(frozenSessionMe.status, 401);
+
+    const frozenLogin = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'lifecycle.member@cagdasmuzik.com', password: 'LifecyclePassword123!' },
+    });
+    assert.equal(frozenLogin.status, 403);
+
+    const frozenList = await httpJson('/api/users?status=frozen', { token: gadToken });
+    assert.equal(frozenList.status, 200);
+    assert.ok((frozenList.json.users as any[]).some((u) => Number(u.id) === targetId && u.accountStatus === 'frozen'));
+
+    const reactivateRes = await httpJson(`/api/users/${targetId}/status`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: { action: 'reactivate' },
+    });
+    assert.equal(reactivateRes.status, 200);
+
+    const userLogin2 = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'lifecycle.member@cagdasmuzik.com', password: 'LifecyclePassword123!' },
+    });
+    assert.equal(userLogin2.status, 200);
+    const activeToken2 = userLogin2.json.token as string;
+
+    // 4. Force password reset -> login flags mustResetPassword: true -> change-password clears it
+    const forceResetRes = await httpJson(`/api/users/${targetId}/force-password-reset`, {
+      method: 'POST',
+      token: gadToken,
+      body: { revokeSessions: true },
+    });
+    assert.equal(forceResetRes.status, 200);
+    assert.ok(forceResetRes.json.previewResetToken);
+
+    const oldTokenCheck = await httpJson('/api/auth/me', { token: activeToken2 });
+    assert.equal(oldTokenCheck.status, 401);
+
+    const loginMustReset = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'lifecycle.member@cagdasmuzik.com', password: 'LifecyclePassword123!' },
+    });
+    assert.equal(loginMustReset.status, 200);
+    assert.equal(loginMustReset.json.user.mustResetPassword, true);
+    const tokenBeforeChange = loginMustReset.json.token as string;
+
+    const changePassRes = await httpJson('/api/auth/change-password', {
+      method: 'POST',
+      token: tokenBeforeChange,
+      body: { currentPassword: 'LifecyclePassword123!', newPassword: 'NewLifecyclePassword456!' },
+    });
+    assert.equal(changePassRes.status, 200);
+
+    const meAfterChange = await httpJson('/api/auth/me', { token: tokenBeforeChange });
+    assert.equal(meAfterChange.status, 200);
+    assert.equal(meAfterChange.json.user.mustResetPassword, false);
+
+    // 5. Archive & Restore lifecycle
+    const archiveRes = await httpJson(`/api/users/${targetId}/status`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: { action: 'archive', reason: 'Görev süresi tamamlandı' },
+    });
+    assert.equal(archiveRes.status, 200);
+    assert.equal(archiveRes.json.accountStatus, 'archived');
+
+    const restoreRes = await httpJson(`/api/users/${targetId}/status`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: { action: 'restore', restoreEmail: 'restored.lifecycle@cagdasmuzik.com' },
+    });
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.json.accountStatus, 'active');
+
+    // 6. Unified Timeline (/api/timeline): internal user allowed, external collaborator denied (403), zero HR applicant PII leak
+    const secretApplicantName = 'Gizli Başvuru Adayı 999';
+    const hrAppCreate = await httpJson('/api/unit-modules/hr/applications', {
+      method: 'POST',
+      token: hrMemberToken,
+      body: {
+        applicantName: secretApplicantName,
+        applicantEmail: 'gizli.aday.999@example.com',
+        targetUnitSlug: 'sanat',
+        positionTitle: 'Özel Başvuru Testi',
+        stage: 'submitted',
+        notes: 'Çok gizli İK notu',
+      },
+    });
+    assert.equal(hrAppCreate.status, 201);
+
+    const extTimeline = await httpJson('/api/timeline', { token: extToken });
+    assert.equal(extTimeline.status, 403);
+
+    const memberTimeline = await httpJson('/api/timeline', { token: commsMemberToken });
+    assert.equal(memberTimeline.status, 200);
+    assert.ok(Array.isArray(memberTimeline.json.stages));
+    assert.ok(Array.isArray(memberTimeline.json.items));
+    assert.equal(memberTimeline.json.hrPipelineSummary, null);
+    assert.equal(memberTimeline.text.includes(secretApplicantName), false);
+    assert.equal(memberTimeline.text.includes('gizli.aday.999@example.com'), false);
+
+    // HR member gets aggregate hrPipelineSummary counts only — still zero applicant PII
+    const hrTimeline = await httpJson('/api/timeline', { token: hrMemberToken });
+    assert.equal(hrTimeline.status, 200);
+    assert.ok(hrTimeline.json.hrPipelineSummary);
+    assert.ok(Number(hrTimeline.json.hrPipelineSummary.total) >= 1);
+    assert.equal(hrTimeline.text.includes(secretApplicantName), false);
+    assert.equal(hrTimeline.text.includes('gizli.aday.999@example.com'), false);
+
+    // Cleanup test accounts
+    await httpJson(`/api/users/${targetId}`, {
+      method: 'DELETE',
+      token: gadToken,
+      body: { reason: 'Entegrasyon testi temizliği' },
+    });
+    await httpJson(`/api/users/${extCreated.json.id}`, {
+      method: 'DELETE',
+      token: gadToken,
+      body: { reason: 'Entegrasyon testi temizliği' },
+    });
+  });
 });
+
 

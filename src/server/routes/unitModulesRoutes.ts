@@ -668,17 +668,23 @@ export function createUnitModulesRouter(): Router {
       });
     }
     const rows = await dbClient.query<any>(
-      `SELECT id, unit_id AS unitId, applicant_name AS applicantName, applicant_email AS applicantEmail,
-              target_unit_slug AS targetUnitSlug, role_interest AS roleInterest, stage,
-              skills_json AS skillsJson, kvkk_consent AS kvkkConsent,
-              onboarding_checklist_json AS checklistJson, notes, created_at AS createdAt
-       FROM hr_applications
-       ORDER BY created_at DESC`,
+      `SELECT h.id, h.unit_id AS unitId, h.applicant_name AS applicantName, h.applicant_email AS applicantEmail,
+              h.target_unit_slug AS targetUnitSlug, h.role_interest AS roleInterest, h.stage,
+              h.skills_json AS skillsJson, h.kvkk_consent AS kvkkConsent,
+              h.onboarding_checklist_json AS checklistJson, h.notes,
+              h.assigned_to AS assignedTo, u.full_name AS assignedName,
+              h.decision_notes AS decisionNotes, h.created_at AS createdAt
+       FROM hr_applications h
+       LEFT JOIN users u ON u.id = h.assigned_to
+       ORDER BY h.created_at DESC`,
     );
 
     res.json({
       applications: rows.map((r) => ({
         ...r,
+        assignedTo: r.assignedTo !== null && r.assignedTo !== undefined ? Number(r.assignedTo) : null,
+        assignedName: r.assignedName || null,
+        decisionNotes: r.decisionNotes || '',
         skills: safeJsonParse<string[]>(r.skillsJson, []),
         kvkkConsent: Boolean(r.kvkkConsent),
         onboardingChecklist: safeJsonParse<{ label: string; done: boolean }[]>(r.checklistJson, []),
@@ -726,20 +732,30 @@ export function createUnitModulesRouter(): Router {
     if (!canAccessHrRecords(req.authz!)) {
       return res.status(403).json({ error: 'İK başvuru kaydı güncelleme yetkiniz bulunmamaktadır.' });
     }
-    const { stage, onboardingChecklist, notes } = req.body ?? {};
+    const appId = Number(req.params.id);
+    const { stage, onboardingChecklist, notes, assignedTo, decisionNotes } = req.body ?? {};
     await dbClient.run(
       `UPDATE hr_applications
        SET stage = COALESCE(?, stage),
            onboarding_checklist_json = COALESCE(?, onboarding_checklist_json),
-           notes = COALESCE(?, notes)
+           notes = COALESCE(?, notes),
+           assigned_to = CASE WHEN ? = 1 THEN ? ELSE assigned_to END,
+           decision_notes = COALESCE(?, decision_notes)
        WHERE id = ?`,
       [
         stage || null,
         Array.isArray(onboardingChecklist) ? JSON.stringify(onboardingChecklist) : null,
         notes !== undefined ? String(notes) : null,
-        Number(req.params.id),
+        assignedTo !== undefined ? 1 : 0,
+        assignedTo ? Number(assignedTo) : null,
+        decisionNotes !== undefined ? String(decisionNotes) : null,
+        appId,
       ],
     );
+    await writeAuditLogAsync(req.user!, 'hr_application_updated', 'hr_application', appId, {
+      stage: stage || undefined,
+      assignedTo: assignedTo !== undefined ? (assignedTo ? Number(assignedTo) : null) : undefined,
+    });
     res.json({ ok: true });
   });
 

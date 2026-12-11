@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import type { DelegatedPermissionKey, GlobalRole, UnitRecord } from '../../domain/types.ts';
+import type { AccountStatus, DelegatedPermissionKey, GlobalRole, UnitRecord } from '../../domain/types.ts';
 import { DEFAULT_RESPONSIBLE_PERMISSIONS } from '../../domain/types.ts';
 import {
   canAppointCoordinator,
@@ -22,6 +22,7 @@ import {
   canAccessUnitWorkspace,
   canCreateUserWithRole,
   canDeleteTargetUser,
+  canManageTargetUser,
   canManageUsers,
   canViewFullUserDirectory,
   getUserUnitIds,
@@ -31,8 +32,8 @@ import {
 import { resolveUnitBlueprint } from '../../domain/moduleRegistry.ts';
 import { computeUnitWorkloadMetrics, getIstanbulTodayIso, isTaskOverdue } from '../../domain/tasks.ts';
 import { dbClient, getGovernanceSnapshotAsync, writeAuditLogAsync } from '../db.ts';
-import { utcNowSql } from '../database/client.ts';
-import { hashPassword, isValidEmail, safeJsonParse } from '../security.ts';
+import { utcNowSql, utcOffsetSql } from '../database/client.ts';
+import { generateOpaqueToken, hashPassword, hashToken, isValidEmail, safeJsonParse } from '../security.ts';
 import { requireAuth, requireInternalUser, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
 
@@ -566,40 +567,88 @@ export function createOrganizationRouter(): Router {
     });
   });
 
-  // Users directory (restricts sensitive fields to authorized directory viewers)
+  // Users directory (restricts sensitive fields and lifecycle visibility to authorized directory viewers / user managers)
   router.get('/users', requireAuth, async (req: AuthedRequest, res) => {
     const fullAccess = canViewFullUserDirectory(req.authz!);
     const userMgmt = canManageUsers(req.authz!);
-    const rows = await dbClient.query<{
-      id: number;
-      email: string;
-      fullName: string;
-      globalRole: GlobalRole;
-      title: string;
-      skillsJson: string;
-      isActive: number;
-      createdAt: string;
-    }>(
-      `SELECT id, email, full_name AS fullName, global_role AS globalRole,
-              title, skills_json AS skillsJson, is_active AS isActive, created_at AS createdAt
-       FROM users
-       WHERE is_active = 1
-       ORDER BY id ASC`,
-    );
+    const rawStatus = String(req.query.status || 'active');
+    const statusFilter = userMgmt && ['active', 'frozen', 'archived', 'all'].includes(rawStatus) ? rawStatus : 'active';
+
+    let whereClause = "WHERE is_active = 1 AND (account_status IS NULL OR account_status = 'active')";
+    if (statusFilter === 'frozen') {
+      whereClause = "WHERE account_status = 'frozen'";
+    } else if (statusFilter === 'archived') {
+      whereClause = "WHERE account_status = 'archived' OR (is_active = 0 AND (account_status IS NULL OR account_status = 'archived'))";
+    } else if (statusFilter === 'all') {
+      whereClause = '';
+    }
+
+    const [rows, memberships, coords, resps] = await Promise.all([
+      dbClient.query<{
+        id: number;
+        email: string;
+        archivedEmail: string;
+        fullName: string;
+        globalRole: GlobalRole;
+        title: string;
+        phone: string;
+        skillsJson: string;
+        isActive: number;
+        accountStatus?: AccountStatus;
+        emailVerified?: number;
+        mustResetPassword?: number;
+        frozenAt?: string | null;
+        archivedAt?: string | null;
+        createdAt: string;
+      }>(
+        `SELECT id, email, archived_email AS archivedEmail, full_name AS fullName, global_role AS globalRole,
+                title, phone, skills_json AS skillsJson, is_active AS isActive,
+                account_status AS accountStatus, email_verified AS emailVerified,
+                must_reset_password AS mustResetPassword, frozen_at AS frozenAt,
+                archived_at AS archivedAt, created_at AS createdAt
+         FROM users
+         ${whereClause}
+         ORDER BY id ASC`,
+      ),
+      fullAccess || userMgmt
+        ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM unit_memberships WHERE is_active = 1')
+        : Promise.resolve([]),
+      fullAccess || userMgmt
+        ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM active_unit_coordinators')
+        : Promise.resolve([]),
+      fullAccess || userMgmt
+        ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM active_unit_responsibles')
+        : Promise.resolve([]),
+    ]);
 
     res.json({
       fullDirectoryAccess: fullAccess,
       canManageUsers: userMgmt,
-      users: rows.map((u) => ({
-        id: Number(u.id),
-        email: fullAccess || Number(u.id) === req.user!.id ? u.email : '',
-        fullName: u.fullName,
-        globalRole: u.globalRole,
-        title: u.title,
-        skills: fullAccess || Number(u.id) === req.user!.id ? safeJsonParse<string[]>(u.skillsJson, []) : [],
-        isActive: Boolean(u.isActive),
-        createdAt: u.createdAt,
-      })),
+      users: rows.map((u) => {
+        const uid = Number(u.id);
+        const canSeePrivate = fullAccess || userMgmt || uid === req.user!.id;
+        const resolvedStatus: AccountStatus = (u.accountStatus || (u.isActive ? 'active' : 'archived')) as AccountStatus;
+        const displayEmail = resolvedStatus === 'archived' && u.archivedEmail ? u.archivedEmail : u.email;
+        return {
+          id: uid,
+          email: canSeePrivate ? displayEmail : '',
+          fullName: u.fullName,
+          globalRole: u.globalRole,
+          title: u.title,
+          phone: canSeePrivate ? u.phone || '' : '',
+          skills: canSeePrivate ? safeJsonParse<string[]>(u.skillsJson, []) : [],
+          isActive: Boolean(u.isActive),
+          accountStatus: resolvedStatus,
+          emailVerified: u.emailVerified !== undefined ? Boolean(u.emailVerified) : true,
+          mustResetPassword: userMgmt || uid === req.user!.id ? Boolean(u.mustResetPassword) : false,
+          frozenAt: userMgmt ? u.frozenAt || null : null,
+          archivedAt: userMgmt ? u.archivedAt || null : null,
+          unitIds: fullAccess || userMgmt ? memberships.filter((m) => Number(m.userId) === uid).map((m) => Number(m.unitId)) : undefined,
+          coordinatorUnitIds: fullAccess || userMgmt ? coords.filter((c) => Number(c.userId) === uid).map((c) => Number(c.unitId)) : undefined,
+          responsibleUnitIds: fullAccess || userMgmt ? resps.filter((r) => Number(r.userId) === uid).map((r) => Number(r.unitId)) : undefined,
+          createdAt: u.createdAt,
+        };
+      }),
     });
   });
 
@@ -789,9 +838,9 @@ export function createOrganizationRouter(): Router {
       // Deactivate account, revoke password hash, and free original email for future use while keeping FK audit integrity
       await tx.run(
         `UPDATE users
-         SET is_active = 0, email = ?, password_hash = '!revoked!'
+         SET is_active = 0, account_status = 'archived', archived_at = ?, archived_email = ?, email = ?, password_hash = '!revoked!'
          WHERE id = ?`,
-        [archivedEmail, targetId],
+        [utcNowSql(), target.email, archivedEmail, targetId],
       );
     });
 
@@ -806,6 +855,403 @@ export function createOrganizationRouter(): Router {
       ok: true,
       deletedUserId: targetId,
       message: `${target.fullName} hesabı kaldırıldı, aktif oturumları sonlandırıldı ve denetim kaydına işlendi.`,
+    });
+  });
+
+  // Update user profile, global role, verification, and unit memberships
+  router.patch('/users/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const target = await dbClient.get<{
+      id: number;
+      email: string;
+      fullName: string;
+      globalRole: GlobalRole;
+      title: string;
+      phone: string;
+      skillsJson: string;
+      emailVerified: number;
+      accountStatus: AccountStatus;
+    }>(
+      `SELECT id, email, full_name AS fullName, global_role AS globalRole, title, phone,
+              skills_json AS skillsJson, email_verified AS emailVerified, account_status AS accountStatus
+       FROM users WHERE id = ?`,
+      [targetId],
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    }
+
+    const permCheck = canManageTargetUser(
+      req.authz!,
+      { id: Number(target.id), globalRole: target.globalRole },
+      'edit_profile',
+    );
+    if (!permCheck.allowed) {
+      return res.status(403).json({ error: permCheck.reason });
+    }
+
+    const { fullName, email, title, phone, globalRole, emailVerified, skills, unitIds } = req.body ?? {};
+    const nextName = fullName !== undefined ? String(fullName).trim() : target.fullName;
+    if (nextName.length < 2) {
+      return res.status(400).json({ error: 'Ad soyad en az 2 karakter olmalıdır.' });
+    }
+
+    let nextEmail = target.email;
+    if (email !== undefined && target.accountStatus !== 'archived') {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!isValidEmail(cleanEmail)) {
+        return res.status(400).json({ error: 'Lütfen geçerli bir e-posta adresi girin.' });
+      }
+      if (cleanEmail !== target.email) {
+        const dup = await dbClient.get<{ id: number }>('SELECT id FROM users WHERE email = ? AND id != ?', [
+          cleanEmail,
+          targetId,
+        ]);
+        if (dup) {
+          return res.status(409).json({ error: 'Bu e-posta adresi başka bir hesapta kullanılıyor.' });
+        }
+        nextEmail = cleanEmail;
+      }
+    }
+
+    const allowedRoles: GlobalRole[] = [
+      'general_artistic_director',
+      'secretary_general',
+      'member',
+      'ensemble_only',
+      'advisory_board',
+      'external_collaborator',
+    ];
+    let nextRole: GlobalRole = target.globalRole;
+    if (globalRole !== undefined && globalRole !== target.globalRole) {
+      if (!allowedRoles.includes(globalRole)) {
+        return res.status(400).json({ error: 'Geçersiz rol değeri.' });
+      }
+      const roleCheck = canModifyGlobalRole(req.user!, { id: Number(target.id), globalRole: target.globalRole }, globalRole);
+      if (!roleCheck.allowed) {
+        return res.status(403).json({ error: roleCheck.reason });
+      }
+      nextRole = globalRole;
+    }
+
+    const nextTitle = title !== undefined ? String(title).trim() : target.title;
+    const nextPhone = phone !== undefined ? String(phone).trim() : target.phone;
+    const nextEmailVerified = emailVerified !== undefined ? (emailVerified ? 1 : 0) : Number(target.emailVerified ?? 1);
+    const nextSkillsJson =
+      skills !== undefined
+        ? JSON.stringify(
+            Array.isArray(skills)
+              ? skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
+              : String(skills)
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .slice(0, 20),
+          )
+        : target.skillsJson;
+
+    const parsedUnitIds: number[] | null = Array.isArray(unitIds)
+      ? Array.from(new Set(unitIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)))
+      : null;
+
+    await dbClient.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE users
+         SET full_name = ?, email = ?, global_role = ?, title = ?, phone = ?, email_verified = ?, skills_json = ?
+         WHERE id = ?`,
+        [nextName, nextEmail, nextRole, nextTitle, nextPhone, nextEmailVerified, nextSkillsJson, targetId],
+      );
+
+      if (parsedUnitIds !== null && target.accountStatus !== 'archived') {
+        await tx.run('DELETE FROM unit_memberships WHERE user_id = ?', [targetId]);
+        for (const uid of parsedUnitIds) {
+          const unitRow = await tx.get<{ id: number }>('SELECT id FROM units WHERE id = ? AND is_active = 1', [uid]);
+          if (unitRow) {
+            await tx.run('INSERT OR IGNORE INTO unit_memberships (unit_id, user_id) VALUES (?, ?)', [uid, targetId]);
+          }
+        }
+      }
+    });
+
+    await writeAuditLogAsync(req.user!, 'user_updated', 'user', targetId, {
+      fullName: nextName,
+      email: nextEmail,
+      globalRole: nextRole,
+      unitIds: parsedUnitIds ?? undefined,
+    });
+
+    return res.json({ ok: true, message: `${nextName} profil bilgileri güncellendi.` });
+  });
+
+  // Account lifecycle status transition: freeze / reactivate / archive / restore
+  router.patch('/users/:id/status', requireAuth, async (req: AuthedRequest, res) => {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const { action, reason, restoreEmail } = req.body ?? {};
+    if (!['freeze', 'reactivate', 'archive', 'restore'].includes(action)) {
+      return res.status(400).json({ error: 'Geçersiz durum işlemi.' });
+    }
+
+    const target = await dbClient.get<{
+      id: number;
+      email: string;
+      archivedEmail: string;
+      fullName: string;
+      globalRole: GlobalRole;
+      isActive: number;
+      accountStatus: AccountStatus;
+      passwordHash: string;
+    }>(
+      `SELECT id, email, archived_email AS archivedEmail, full_name AS fullName,
+              global_role AS globalRole, is_active AS isActive, account_status AS accountStatus,
+              password_hash AS passwordHash
+       FROM users WHERE id = ?`,
+      [targetId],
+    );
+
+    if (!target) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    }
+
+    const permCheck = canManageTargetUser(
+      req.authz!,
+      { id: Number(target.id), globalRole: target.globalRole },
+      'status_change',
+    );
+    if (!permCheck.allowed) {
+      return res.status(403).json({ error: permCheck.reason });
+    }
+
+    const currentStatus: AccountStatus = (target.accountStatus || (target.isActive ? 'active' : 'archived')) as AccountStatus;
+    const cleanReason = String(reason || '').trim().slice(0, 240);
+    const nowSql = utcNowSql();
+
+    if (action === 'freeze') {
+      if (currentStatus !== 'active') {
+        return res.status(409).json({ error: 'Yalnızca aktif kullanıcı hesapları dondurulabilir.' });
+      }
+      await dbClient.transaction(async (tx) => {
+        await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
+        await tx.run(
+          "UPDATE users SET account_status = 'frozen', is_active = 0, frozen_at = ? WHERE id = ?",
+          [nowSql, targetId],
+        );
+      });
+      await writeAuditLogAsync(req.user!, 'user_status_changed', 'user', targetId, {
+        action: 'freeze',
+        previousStatus: currentStatus,
+        newStatus: 'frozen',
+        reason: cleanReason,
+      });
+      return res.json({ ok: true, accountStatus: 'frozen', message: `${target.fullName} hesabı donduruldu.` });
+    }
+
+    if (action === 'reactivate') {
+      if (currentStatus !== 'frozen') {
+        return res.status(409).json({ error: 'Yalnızca dondurulmuş hesaplar yeniden aktifleştirilebilir.' });
+      }
+      await dbClient.run(
+        "UPDATE users SET account_status = 'active', is_active = 1, frozen_at = NULL WHERE id = ?",
+        [targetId],
+      );
+      await writeAuditLogAsync(req.user!, 'user_status_changed', 'user', targetId, {
+        action: 'reactivate',
+        previousStatus: currentStatus,
+        newStatus: 'active',
+        reason: cleanReason,
+      });
+      return res.json({ ok: true, accountStatus: 'active', message: `${target.fullName} hesabı yeniden aktifleştirildi.` });
+    }
+
+    if (action === 'archive') {
+      if (currentStatus === 'archived') {
+        return res.status(409).json({ error: 'Kullanıcı zaten ayrılanlar arşivinde.' });
+      }
+      const originalEmail = target.archivedEmail || target.email;
+      const maskedEmail = `archived_${targetId}_${Date.now()}_${originalEmail}`;
+
+      await dbClient.transaction(async (tx) => {
+        await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
+        const coordRow = await tx.get<{ unitId: number }>(
+          'SELECT unit_id AS unitId FROM active_unit_coordinators WHERE user_id = ?',
+          [targetId],
+        );
+        if (coordRow) {
+          await tx.run('DELETE FROM active_unit_coordinators WHERE user_id = ?', [targetId]);
+          await tx.run(
+            `INSERT INTO unit_office_assignment_history (unit_id, user_id, office_type, action, performed_by, notes)
+             VALUES (?, ?, 'coordinator', 'removed', ?, ?)`,
+            [Number(coordRow.unitId), targetId, req.user!.id, 'Kullanıcı ayrılanlar arşivine alındığı için görev sonlandırıldı.'],
+          );
+        }
+        const respRows = await tx.query<{ unitId: number }>(
+          'SELECT unit_id AS unitId FROM active_unit_responsibles WHERE user_id = ?',
+          [targetId],
+        );
+        for (const r of respRows) {
+          await tx.run(
+            `INSERT INTO unit_office_assignment_history (unit_id, user_id, office_type, action, performed_by, notes)
+             VALUES (?, ?, 'responsible', 'removed', ?, ?)`,
+            [Number(r.unitId), targetId, req.user!.id, 'Kullanıcı ayrılanlar arşivine alındığı için görev sonlandırıldı.'],
+          );
+        }
+        if (respRows.length > 0) {
+          await tx.run('DELETE FROM active_unit_responsibles WHERE user_id = ?', [targetId]);
+        }
+        await tx.run('DELETE FROM unit_memberships WHERE user_id = ?', [targetId]);
+        await tx.run('DELETE FROM chat_channel_members WHERE user_id = ?', [targetId]);
+
+        await tx.run(
+          `UPDATE users
+           SET account_status = 'archived', is_active = 0, archived_at = ?, archived_email = ?, email = ?
+           WHERE id = ?`,
+          [nowSql, originalEmail, maskedEmail, targetId],
+        );
+      });
+
+      await writeAuditLogAsync(req.user!, 'user_status_changed', 'user', targetId, {
+        action: 'archive',
+        previousStatus: currentStatus,
+        newStatus: 'archived',
+        archivedEmail: originalEmail,
+        reason: cleanReason,
+      });
+      return res.json({ ok: true, accountStatus: 'archived', message: `${target.fullName} ayrılanlar arşivine taşındı.` });
+    }
+
+    // restore
+    if (currentStatus !== 'archived') {
+      return res.status(409).json({ error: 'Yalnızca arşivdeki hesaplar geri yüklenebilir.' });
+    }
+    const candidateEmail = String(restoreEmail || target.archivedEmail || '')
+      .trim()
+      .toLowerCase();
+    if (!isValidEmail(candidateEmail) || candidateEmail.startsWith('deleted_') || candidateEmail.startsWith('archived_')) {
+      return res.status(400).json({ error: 'Geri yükleme için geçerli bir kurumsal e-posta adresi belirtin.' });
+    }
+    const dup = await dbClient.get<{ id: number }>('SELECT id FROM users WHERE email = ? AND id != ?', [
+      candidateEmail,
+      targetId,
+    ]);
+    if (dup) {
+      return res.status(409).json({
+        error: 'Önceki e-posta adresi başka bir kullanıcı tarafından kullanılıyor. Lütfen yeni bir e-posta belirtin.',
+      });
+    }
+
+    const needsPasswordReset = target.passwordHash === '!revoked!';
+    const nextHash = needsPasswordReset ? hashPassword(generateOpaqueToken(16)) : target.passwordHash;
+
+    await dbClient.run(
+      `UPDATE users
+       SET account_status = 'active', is_active = 1, frozen_at = NULL, archived_at = NULL,
+           archived_email = '', email = ?, password_hash = ?, must_reset_password = ?
+       WHERE id = ?`,
+      [candidateEmail, nextHash, needsPasswordReset ? 1 : 0, targetId],
+    );
+
+    await writeAuditLogAsync(req.user!, 'user_status_changed', 'user', targetId, {
+      action: 'restore',
+      previousStatus: currentStatus,
+      newStatus: 'active',
+      restoredEmail: candidateEmail,
+      reason: cleanReason,
+    });
+
+    return res.json({ ok: true, accountStatus: 'active', message: `${target.fullName} hesabı yeniden aktifleştirildi.` });
+  });
+
+  // Force password reset & issue single-use token
+  router.post('/users/:id/force-password-reset', requireAuth, async (req: AuthedRequest, res) => {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const target = await dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
+      'SELECT id, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ?',
+      [targetId],
+    );
+    if (!target) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    }
+
+    const permCheck = canManageTargetUser(
+      req.authz!,
+      { id: Number(target.id), globalRole: target.globalRole },
+      'security_action',
+    );
+    if (!permCheck.allowed) {
+      return res.status(403).json({ error: permCheck.reason });
+    }
+
+    const rawToken = generateOpaqueToken(24);
+    const revokeSessions = req.body?.revokeSessions !== false;
+
+    await dbClient.transaction(async (tx) => {
+      await tx.run('UPDATE users SET must_reset_password = 1 WHERE id = ?', [targetId]);
+      await tx.run(
+        `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+         VALUES (?, ?, ?)`,
+        [targetId, hashToken(rawToken), utcOffsetSql(24 * 60 * 60 * 1000)],
+      );
+      if (revokeSessions && targetId !== req.user!.id) {
+        await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
+      }
+    });
+
+    await writeAuditLogAsync(req.user!, 'user_force_password_reset', 'user', targetId, {
+      revokeSessions,
+    });
+
+    const previewResetToken =
+      !process.env.MAIL_SMTP_HOST && process.env.NODE_ENV !== 'production' ? rawToken : undefined;
+
+    return res.json({
+      ok: true,
+      previewResetToken,
+      message: `${target.fullName} için zorunlu parola yenileme işareti ve tek kullanımlık sıfırlama kodu oluşturuldu.`,
+    });
+  });
+
+  // Revoke all active sessions for a user
+  router.post('/users/:id/revoke-sessions', requireAuth, async (req: AuthedRequest, res) => {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const target = await dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
+      'SELECT id, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ?',
+      [targetId],
+    );
+    if (!target) {
+      return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+    }
+
+    const permCheck = canManageTargetUser(
+      req.authz!,
+      { id: Number(target.id), globalRole: target.globalRole },
+      'security_action',
+    );
+    if (!permCheck.allowed) {
+      return res.status(403).json({ error: permCheck.reason });
+    }
+
+    await dbClient.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
+    await writeAuditLogAsync(req.user!, 'user_sessions_revoked', 'user', targetId);
+
+    return res.json({
+      ok: true,
+      message: `${target.fullName} kullanıcısının tüm aktif oturumları sonlandırıldı.`,
     });
   });
 

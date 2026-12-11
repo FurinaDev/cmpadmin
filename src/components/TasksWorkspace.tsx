@@ -37,6 +37,7 @@ interface TasksWorkspaceProps {
   initialOpenTaskId?: number | null;
   triggerNewModal?: number;
   onTasksChanged?: () => void;
+  onNavigatePath?: (path: string, extra?: { taskId?: number; unitId?: number }) => void;
 }
 
 const BOARD_COLUMNS: { status: TaskStatus; label: string }[] = [
@@ -63,6 +64,7 @@ export function TasksWorkspace({
   initialOpenTaskId = null,
   triggerNewModal = 0,
   onTasksChanged,
+  onNavigatePath,
 }: TasksWorkspaceProps) {
   const [tasks, setTasks] = useState<(TaskRecord & { sortOrder?: number })[]>([]);
   const [loading, setLoading] = useState(true);
@@ -443,10 +445,20 @@ export function TasksWorkspace({
               Geri Al
             </button>
           )}
+          {onNavigatePath && (
+            <button
+              type="button"
+              onClick={() => onNavigatePath('/calendar')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 whitespace-nowrap cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[#004AC6]" />
+              Takvimde Gör
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowCreateForm((v) => !v)}
-            className="px-4 py-2 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+            className="px-4 py-2 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {showCreateForm ? 'Formu Kapat' : 'Yeni Görev Oluştur'}
@@ -1158,14 +1170,26 @@ export function TasksWorkspace({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#434655] mb-1">
-                      Teslim Tarihi
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-[#434655]">
+                        Teslim Tarihi
+                      </label>
+                      {onNavigatePath && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigatePath('/calendar')}
+                          className="text-[11px] font-medium text-[#004AC6] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Calendar className="w-3 h-3" />
+                          Takvimde Gör
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="date"
                       value={selectedTask.dueDate ?? ''}
                       onChange={(e) => void handleUpdateSelectedField({ dueDate: e.target.value || null })}
-                      className="w-full px-2.5 py-2 font-mono bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+                      className="w-full px-2.5 py-2 font-mono bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
                     />
                   </div>
                 </div>

@@ -14,6 +14,7 @@ import { createCalendarDiagramsRouter } from './routes/calendarDiagramsRoutes.ts
 import { createFundingArtistAccessibilityRouter } from './routes/fundingArtistAccessibilityRoutes.ts';
 import { createGraphEnterpriseRouter } from './routes/graphEnterpriseRoutes.ts';
 import { createGoogleWorkspaceRouter } from './routes/googleWorkspaceRoutes.ts';
+import { createTimelineRouter } from './routes/timelineRoutes.ts';
 
 export function createApiRouter(): Router {
   const router = Router();
@@ -34,6 +35,7 @@ export function createApiRouter(): Router {
   router.use(createFundingArtistAccessibilityRouter());
   router.use(createGraphEnterpriseRouter());
   router.use(createGoogleWorkspaceRouter());
+  router.use(createTimelineRouter());
   router.use(createSharedRouter());
 
   // Central async error handler for Express 4 API routes

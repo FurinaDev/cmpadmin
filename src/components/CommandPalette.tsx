@@ -26,11 +26,12 @@ const TYPE_META: Record<SearchResultItem['type'], { label: string; icon: string 
 };
 
 const QUICK_JUMPS = [
+  { label: 'Kurumsal İlerleme Zaman Çizelgesi', path: '/timeline', icon: 'timeline' },
+  { label: 'Görevler & İş Akışı', path: '/tasks', icon: 'task_alt' },
+  { label: 'Kurumsal Takvim', path: '/calendar', icon: 'calendar_month' },
   { label: 'Üye Dizini & Profil', path: '/members', icon: 'groups' },
   { label: 'Bilgi Bankası & Rehberler', path: '/knowledge', icon: 'menu_book' },
   { label: 'Otomasyon Merkezi', path: '/automation', icon: 'bolt' },
-  { label: 'Etki & Analitik', path: '/analytics', icon: 'monitoring' },
-  { label: 'Etkinlikler & QR Check-In', path: '/events', icon: 'qr_code_scanner' },
   { label: 'Ayarlar & Sistem Kontrolü', path: '/settings', icon: 'tune' },
 ];
 

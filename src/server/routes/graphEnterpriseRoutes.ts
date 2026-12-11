@@ -839,10 +839,12 @@ export function createGraphEnterpriseRouter(): Router {
     const openCalls = await dbClient.query<any>('SELECT * FROM artistic_open_calls ORDER BY id DESC');
     const submissions = await dbClient.query<any>(
       `SELECT s.id, s.open_call_id, s.blind_code, s.work_title, s.instrumentation, s.statement, s.status, s.created_at,
+              s.assigned_to, au.full_name AS assigned_name, s.decision_notes,
               ${isExecUser ? 's.applicant_name,' : "'' AS applicant_name,"}
               (SELECT COUNT(*) FROM jury_evaluations j WHERE j.submission_id = s.id) AS eval_count,
               (SELECT ROUND(AVG((j.artistic_score + j.feasibility_score + j.accessibility_score) / 3.0), 2) FROM jury_evaluations j WHERE j.submission_id = s.id) AS avg_score
        FROM open_call_submissions s
+       LEFT JOIN users au ON au.id = s.assigned_to
        ORDER BY s.id DESC`,
     );
     return res.json({ openCalls, calls: openCalls, submissions });

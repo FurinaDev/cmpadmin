@@ -1,5 +1,18 @@
 # CHANGELOG — ÇMP Core
 
+## [2.7.0] — Kurumsal Yönetim Üssü UX/UI, Rol Odaklı Arayüz, İlerleme Çizelgesi ve Tam Kullanıcı Yaşam Döngüsü
+
+### Tasarım Sistemi, Marka Varlıkları & Rol Odaklı Kullanım Kolaylığı
+- **Sakin Editoryal Tasarım Dili (`index.css`, `CmpUi.tsx`):** Yüzey paleti sıcak kırık beyaz (`#F7F5F0`), saf beyaz (`#FFFFFF`) ve keskin `#E5E1D8` hatlara geçirildi; gereksiz kart sıçrama efektleri sadeleştirilip 15 yaşındaki gönüllüden 55 yaşındaki koordinatöre kadar her yaştan kullanıcının rahatlıkla tarayabileceği yüksek okunabilirlik sağlandı.
+- **Gerçek Marka Logosu & Kararlı Giriş Portalı (`CmpBrandLogo.tsx`, `LoginView.tsx`):** Transparan beyaz ÇMP marka logosu ve konser görseli doğrudan Vite asset hattına alındı; TR/EN dil geçişinde metin satırı kırılmasından doğan kayma sabitlendi ve masaüstü görünüm ilk ekrana kaydırmasız sığdırıldı.
+- **Rol & UID Odaklı Kenar Çubuğu + `⌘K` Hızlı Erişim (`App.tsx`, `OverviewDashboard.tsx`, `CommandPalette.tsx`):** Sol menü rol bazlı 5–6 odak girişine indirildi; kalan tüm kurumsal modüller `"Diğer Araçlar"` alt çekmecesinde ve `⌘K` komut paletinde erişilebilir kılındı. `OverviewDashboard` rolüne özel ("Bugün Neye Odaklanmalıyım?") hızlı özet ve aksiyon kartları eklendi.
+
+### Yeni Özellikler, Çapraz Bağlantılar & Kullanıcı Yaşam Döngüsü
+- **Birleşik Kurumsal İlerleme Çizelgesi (`/timeline`, `timelineRoutes.ts`, `TimelineWorkspace.tsx`):** Projeleri, görevleri, etkinlikleri ve sanat açık çağrılarını `Hazırlık → Başvuru & Çağrı → Değerlendirme → Yürütme → Raporlama` aşamalarında toplayan merkezi takip ekranı. `external_collaborator` için `403`, İK başvuruları için sıfır aday kişisel verisi sızıntısı sağlar.
+- **Görevler ↔ Takvim Çapraz Bağlantısı (`TasksWorkspace.tsx`, `CalendarWorkspace.tsx`):** Görev detayından ve üst başlıktan Takvim görünümüne, Takvim etkinlik detayından ilgili Görev Panosuna ve İlerleme Çizelgesine doğrudan geçiş eklendi.
+- **Tam Kullanıcı Yaşam Döngüsü & Profil/Birim Editörü (`GovernanceWorkspace.tsx`, `organizationRoutes.ts`, Migration `006`):** `PATCH /api/users/:id` (ad, e-posta, telefon, ünvan, global rol, e-posta doğrulama ve birim üyelikleri senkronizasyonu), `PATCH /api/users/:id/status` (`freeze` / `reactivate` / `archive` / `restore` + otomatik oturum/makam/kanal temizliği), `POST /api/users/:id/force-password-reset` ve `POST /api/users/:id/revoke-sessions` eklendi. `POST /api/auth/change-password` zorunlu parola yenileme bayrağını (`mustResetPassword`) otomatik sıfırlar.
+- **İK & Açık Çağrı Atama / Karar Notları (`UnitWorkspaceView.tsx`, `EnterpriseModulesWorkspace.tsx`):** İK başvurularında dinamik birim seçimi, değerlendirmeye sorumlu atama ve karar notu kaydı; Sanat açık çağrılarında doğru başvuru/çağrı ayrımı ve kör jüri atama/karar notu desteği tamamlandı.
+
 ## [2.6.0] — Kurumsal Marka Logosu, Birleşik Tasarım Tamamlanması, Denetimli Kullanıcı Yaşam Döngüsü, Ayarlar Kontrol Merkezi ve Performans/Animasyon İyileştirmeleri
 
 ### Kurumsal Kimlik, Giriş Portalı & Birleşik Tasarım Sistemi

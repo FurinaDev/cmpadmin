@@ -350,7 +350,7 @@ export function createAutomationIntegrationsRouter(): Router {
         isExecutive: false,
         notificationPrefs,
         activeSessions,
-        appVersion: '2.6.0',
+        appVersion: '2.7.0',
       });
     }
 
@@ -372,7 +372,7 @@ export function createAutomationIntegrationsRouter(): Router {
 
     return res.json({
       isExecutive: true,
-      appVersion: '2.6.0',
+      appVersion: '2.7.0',
       notificationPrefs,
       activeSessions,
       database: dbStatus,

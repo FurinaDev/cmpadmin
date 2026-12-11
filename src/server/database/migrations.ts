@@ -1297,6 +1297,34 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: '006_v270_user_lifecycle_and_unified_timeline',
+    description: 'User account lifecycle statuses, password reset flags, and structured HR/open-call intake review fields',
+    up: (db) => {
+      const safeAlter = (sql: string) => {
+        try {
+          db.exec(sql);
+        } catch (err: any) {
+          if (!String(err?.message || '').toLowerCase().includes('duplicate column')) {
+            throw err;
+          }
+        }
+      };
+
+      safeAlter(`ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'`);
+      safeAlter(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`);
+      safeAlter(`ALTER TABLE users ADD COLUMN must_reset_password INTEGER NOT NULL DEFAULT 0`);
+      safeAlter(`ALTER TABLE users ADD COLUMN frozen_at TEXT`);
+      safeAlter(`ALTER TABLE users ADD COLUMN archived_at TEXT`);
+      safeAlter(`ALTER TABLE users ADD COLUMN archived_email TEXT NOT NULL DEFAULT ''`);
+
+      safeAlter(`ALTER TABLE hr_applications ADD COLUMN assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+      safeAlter(`ALTER TABLE hr_applications ADD COLUMN decision_notes TEXT NOT NULL DEFAULT ''`);
+
+      safeAlter(`ALTER TABLE open_call_submissions ADD COLUMN assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+      safeAlter(`ALTER TABLE open_call_submissions ADD COLUMN decision_notes TEXT NOT NULL DEFAULT ''`);
+    },
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

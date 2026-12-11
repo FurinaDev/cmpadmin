@@ -17,6 +17,7 @@ import {
   canAccessMeeting,
   canAccessTask,
   canManageOrgDiagrams,
+  canManageTargetUser,
   canPublishAnnouncement,
   canUploadEnsembleScore,
   isExternalArtistOnly,
@@ -279,4 +280,59 @@ describe('Task Management & Workload Radar Rules', () => {
     assert.equal(buildResolutionRefCode(2026, 7), 'YK-2026-007');
     assert.equal(buildTaskCode(12), 'CMP-012');
   });
+
+  it('enforces canManageTargetUser lifecycle matrix across GAD, SG, HR officers, and regular members', () => {
+    const gad = { id: 1, globalRole: 'general_artistic_director' as const };
+    const sg = { id: 2, globalRole: 'secretary_general' as const };
+    const regularMember = { id: 5, globalRole: 'member' as const };
+    const hrCoord = { id: 6, globalRole: 'member' as const };
+    const hrResp = { id: 7, globalRole: 'member' as const };
+    const unitCoord = { id: 8, globalRole: 'member' as const };
+
+    const snap: GovernanceSnapshot = {
+      activeCoordinators: [
+        { unitId: 2, userId: hrCoord.id },
+        { unitId: 3, userId: unitCoord.id },
+      ],
+      activeResponsibles: [
+        { unitId: 2, userId: hrResp.id, delegatedPermissions: ['view_members'] },
+      ],
+      memberships: [
+        { unitId: 2, userId: hrCoord.id },
+        { unitId: 2, userId: hrResp.id },
+        { unitId: 3, userId: unitCoord.id },
+        { unitId: 1, userId: regularMember.id },
+      ],
+    };
+
+    const mkCtx = (actor: { id: number; globalRole: any }): AuthzContext => ({
+      actor,
+      snapshot: snap,
+      artisticUnitId: 3,
+      hrUnitId: 2,
+      ensembleAssignments: [],
+    });
+
+    // GAD can manage SG, members, and edit own profile, but cannot freeze/archive self
+    assert.equal(canManageTargetUser(mkCtx(gad), sg, 'edit_profile').allowed, true);
+    assert.equal(canManageTargetUser(mkCtx(gad), sg, 'status_change').allowed, true);
+    assert.equal(canManageTargetUser(mkCtx(gad), gad, 'edit_profile').allowed, true);
+    assert.equal(canManageTargetUser(mkCtx(gad), gad, 'status_change').allowed, false);
+
+    // SG, HR Coord, HR Resp can manage regular members, but NEVER GAD/SG or self status_change
+    for (const actor of [sg, hrCoord, hrResp]) {
+      const ctx = mkCtx(actor);
+      assert.equal(canManageTargetUser(ctx, regularMember, 'edit_profile').allowed, true);
+      assert.equal(canManageTargetUser(ctx, regularMember, 'status_change').allowed, true);
+      assert.equal(canManageTargetUser(ctx, regularMember, 'security_action').allowed, true);
+      assert.equal(canManageTargetUser(ctx, gad, 'edit_profile').allowed, false);
+      assert.equal(canManageTargetUser(ctx, sg, 'edit_profile').allowed, false);
+      assert.equal(canManageTargetUser(ctx, actor, 'status_change').allowed, false);
+    }
+
+    // Non-HR Coordinator and regular member are denied all user lifecycle actions
+    assert.equal(canManageTargetUser(mkCtx(unitCoord), regularMember, 'edit_profile').allowed, false);
+    assert.equal(canManageTargetUser(mkCtx(regularMember), regularMember, 'edit_profile').allowed, false);
+  });
 });
+

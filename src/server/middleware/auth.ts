@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { EnsembleRole, GlobalRole } from '../../domain/types.ts';
+import type { AccountStatus, EnsembleRole, GlobalRole } from '../../domain/types.ts';
 import type { AuthzContext } from '../../domain/authorization.ts';
 import { dbClient, getGovernanceSnapshotAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
@@ -12,6 +12,9 @@ export interface AuthenticatedUser {
   globalRole: GlobalRole;
   title: string;
   isActive: boolean;
+  accountStatus: AccountStatus;
+  emailVerified: boolean;
+  mustResetPassword: boolean;
 }
 
 export interface AuthedRequest extends Request {
@@ -77,11 +80,16 @@ export async function findUserByToken(rawToken: string | null): Promise<Authenti
     globalRole: GlobalRole;
     title: string;
     isActive: number;
+    accountStatus?: AccountStatus;
+    emailVerified?: number;
+    mustResetPassword?: number;
   }>(
-    `SELECT u.id, u.email, u.full_name AS fullName, u.global_role AS globalRole, u.title, u.is_active AS isActive
+    `SELECT u.id, u.email, u.full_name AS fullName, u.global_role AS globalRole, u.title, u.is_active AS isActive,
+            u.account_status AS accountStatus, u.email_verified AS emailVerified, u.must_reset_password AS mustResetPassword
      FROM user_sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1`,
+     WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1
+       AND (u.account_status IS NULL OR u.account_status = 'active')`,
     [tokenHash, nowSql],
   );
 
@@ -93,6 +101,9 @@ export async function findUserByToken(rawToken: string | null): Promise<Authenti
     globalRole: row.globalRole,
     title: row.title,
     isActive: Boolean(row.isActive),
+    accountStatus: (row.accountStatus || 'active') as AccountStatus,
+    emailVerified: row.emailVerified !== undefined ? Boolean(row.emailVerified) : true,
+    mustResetPassword: Boolean(row.mustResetPassword),
   };
 }
 

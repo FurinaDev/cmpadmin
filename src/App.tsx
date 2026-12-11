@@ -42,6 +42,7 @@ const loadArtistPortalWorkspace = () => import('./components/ArtistPortalWorkspa
 const loadAccessibilityCenterWorkspace = () => import('./components/AccessibilityCenterWorkspace.tsx');
 const loadKnowledgeGraphWorkspace = () => import('./components/KnowledgeGraphWorkspace.tsx');
 const loadEnterpriseModulesWorkspace = () => import('./components/EnterpriseModulesWorkspace.tsx');
+const loadTimelineWorkspace = () => import('./components/TimelineWorkspace.tsx');
 
 const prefetchedLoaders = new WeakSet<() => Promise<unknown>>();
 function prefetchLoader(loader?: () => Promise<unknown>) {
@@ -53,6 +54,7 @@ function prefetchLoader(loader?: () => Promise<unknown>) {
 function prefetchSection(section: AppSection) {
   switch (section) {
     case 'tasks': prefetchLoader(loadTasksWorkspace); break;
+    case 'timeline': prefetchLoader(loadTimelineWorkspace); break;
     case 'governance': prefetchLoader(loadGovernanceWorkspace); break;
     case 'secretariat': prefetchLoader(loadSecretariatWorkspace); break;
     case 'ensemble': prefetchLoader(loadEnsembleWorkspace); break;
@@ -131,6 +133,9 @@ const KnowledgeGraphWorkspace = lazy(() =>
 );
 const EnterpriseModulesWorkspace = lazy(() =>
   loadEnterpriseModulesWorkspace().then((m) => ({ default: m.EnterpriseModulesWorkspace })),
+);
+const TimelineWorkspace = lazy(() =>
+  loadTimelineWorkspace().then((m) => ({ default: m.TimelineWorkspace })),
 );
 
 class WorkspaceErrorBoundary extends Component<
@@ -263,7 +268,7 @@ export default function App() {
     googleWorkspaceConfigured: false,
     hostingerMailConfigured: false,
     aiConfigured: false,
-    version: '2.6.0',
+    version: '2.7.0',
   });
 
   const [authContext, setAuthContext] = useState<AuthContextState | null>(null);
@@ -291,16 +296,23 @@ export default function App() {
 
   const [openSidebarGroups, setOpenSidebarGroups] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') {
-      return { '01 · Çalışma Alanı': true, '02 · İletişim & İş Birliği': true, units: true, favorites: true };
+      return { 'Ana Menü': true, 'Diğer Araçlar': false, units: true, favorites: true };
     }
     try {
-      const saved = window.localStorage.getItem('cmp_sidebar_groups_v26');
+      const saved = window.localStorage.getItem('cmp_sidebar_groups_v27');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore storage errors
     }
-    return { '01 · Çalışma Alanı': true, '02 · İletişim & İş Birliği': true, units: true, favorites: true };
+    return { 'Ana Menü': true, 'Diğer Araçlar': false, units: true, favorites: true };
   });
+
+  // Forced password update modal state when mustResetPassword === true
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNext, setPwNext] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwSaving, setPwSaving] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -322,7 +334,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('cmp_sidebar_groups_v26', JSON.stringify(openSidebarGroups));
+      window.localStorage.setItem('cmp_sidebar_groups_v27', JSON.stringify(openSidebarGroups));
     } catch {
       // ignore
     }
@@ -479,7 +491,7 @@ export default function App() {
           googleWorkspaceConfigured: Boolean(status.googleOAuthConfigured || status.googleWorkspaceConfigured),
           hostingerMailConfigured: Boolean(status.mailConfigured || status.hostingerMailConfigured),
           aiConfigured: Boolean(status.ai?.configured || status.aiConfigured),
-          version: status.version || '2.6.0',
+          version: status.version || '2.7.0',
         });
         if (status.authenticated) {
           try {
@@ -658,136 +670,112 @@ export default function App() {
     : null;
 
   type NavItem = { id: AppSection; label: string; icon: string };
-  const institutionalNavGroups: { label: string; items: NavItem[] }[] = isEnsembleOnly || isAdvisory
+  const primaryNavItems: NavItem[] = isEnsembleOnly
     ? [
-        {
-          label: '01 · Çalışma Alanı',
-          items: [
-            { id: 'overview', label: 'Genel Durum', icon: 'dashboard' },
-            ...(!isAdvisory ? [{ id: 'tasks' as AppSection, label: 'Görevler', icon: 'task_alt' }] : []),
-            { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
-            { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
-          ],
-        },
-        {
-          label: '02 · Katılım & Üretim',
-          items: [
-            ...(!isAdvisory ? [{ id: 'connect' as AppSection, label: 'ÇMP Connect', icon: 'forum' }] : []),
-            ...(isEnsembleOnly ? [{ id: 'ensemble' as AppSection, label: 'Ensemble Consensus', icon: 'music_note' }] : []),
-            { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
-            { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
-          ],
-        },
-        {
-          label: '03 · Bilgi & Dizin',
-          items: [
-            { id: 'members', label: 'Üye Dizini', icon: 'groups' },
-            { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
-            { id: 'documents', label: 'Belgeler', icon: 'folder_open' },
-            { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
-            { id: 'settings', label: 'Ayarlar', icon: 'tune' },
-          ],
-        },
+        { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
+        { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
+        { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
+        { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+        { id: 'connect', label: 'ÇMP Connect', icon: 'forum' },
       ]
-    : [
-        {
-          label: '01 · Çalışma Alanı',
-          items: [
-            { id: 'overview', label: 'Genel Durum', icon: 'dashboard' },
-            { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
-            { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
-            { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
-          ],
-        },
-        {
-          label: '02 · İletişim & İş Birliği',
-          items: [
-            { id: 'connect', label: 'ÇMP Connect', icon: 'forum' },
-            { id: 'mail', label: 'E-posta Merkezi', icon: 'mail' },
-            { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
-          ],
-        },
-        {
-          label: '03 · Organizasyon & Koordinatörlükler',
-          items: [
-            { id: 'members', label: 'Üye Dizini & Profil', icon: 'groups' },
-            ...(canManageDiagrams
-              ? [{ id: 'diagrams' as AppSection, label: 'Şemalar (Whiteboard)', icon: 'schema' }]
-              : []),
-            ...(isExec || isCoordinator || canManageUsers
-              ? [{ id: 'governance' as AppSection, label: 'Birimler & Yetkiler', icon: 'account_tree' }]
-              : []),
-            ...(isExec || isCoordinator
-              ? [{ id: 'secretariat' as AppSection, label: 'Yürütme Kurulu', icon: 'gavel' }]
-              : []),
-          ],
-        },
-        {
-          label: '04 · Sanat, Üretim & Erişilebilirlik',
-          items: [
-            { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
-            { id: 'production_lifecycle', label: 'Prodüksiyon Süreci', icon: 'movie_edit' },
-            { id: 'artist_portal', label: 'Sanatçı Portalı', icon: 'spatial_audio_off' },
-            { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
-            { id: 'open_calls', label: 'Açık Çağrılar & Jüri', icon: 'how_to_vote' },
-          ],
-        },
-        {
-          label: '05 · Projeler, Fonlar & Dış İlişkiler',
-          items: [
-            { id: 'projects', label: 'Projeler & Hibeler', icon: 'work' },
-            { id: 'funding', label: 'Kaynak & Fon Takibi', icon: 'savings' },
-            { id: 'events', label: 'Etkinlikler & QR', icon: 'event' },
-            { id: 'relations', label: 'İlişkiler (CRM)', icon: 'handshake' },
-            { id: 'volunteers', label: 'Gönüllü Operasyonları', icon: 'volunteer_activism' },
-          ],
-        },
-        {
-          label: '06 · Bilgi & Kaynaklar',
-          items: [
-            { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
-            { id: 'knowledge_graph', label: 'Bilgi Grafiği', icon: 'hub' },
-            { id: 'documents', label: 'Belge Kütüphanesi', icon: 'folder_open' },
-            { id: 'media_archive', label: 'Medya Arşivi', icon: 'perm_media' },
-            { id: 'assets', label: 'Varlık & Telif', icon: 'copyright' },
-            { id: 'resources', label: 'Kaynak & Salon', icon: 'inventory_2' },
-          ],
-        },
-        {
-          label: '07 · Yönetişim & Kurumsal',
-          items: [
-            { id: 'contracts', label: 'Sözleşmeler', icon: 'contract_edit' },
-            { id: 'budget', label: 'Bütçe & Mali Takip', icon: 'account_balance_wallet' },
-            { id: 'strategy', label: 'Stratejik Plan', icon: 'flag' },
-            { id: 'risks', label: 'Risk & Uyum', icon: 'shield' },
-            { id: 'analytics', label: 'Etki & Analitik', icon: 'monitoring' },
-            { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
-            { id: 'helpdesk', label: 'İç Destek Merkezi', icon: 'support_agent' },
-          ],
-        },
-        {
-          label: '08 · Sistem Yönetimi',
-          items: [
-            ...(isExec || isCoordinator
-              ? [{ id: 'automation' as AppSection, label: 'Otomasyon Merkezi', icon: 'bolt' }]
-              : []),
-            { id: 'intelligence', label: 'CMP Intelligence', icon: 'auto_awesome' },
-            { id: 'templates', label: 'Şablon & Dışa Aktarım', icon: 'dashboard_customize' },
-            ...(isExec || canManageUsers
-              ? [{ id: 'audit' as AppSection, label: 'Denetim Kayıtları', icon: 'verified_user' }]
-              : []),
-            { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
-          ],
-        },
-      ];
+    : isAdvisory
+      ? [
+          { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
+          { id: 'timeline', label: 'Kurumsal İlerleme', icon: 'timeline' },
+          { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+          { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
+          { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+        ]
+      : [
+          { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
+          { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
+          { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+          { id: 'timeline', label: 'Kurumsal İlerleme', icon: 'timeline' },
+          { id: 'connect', label: 'ÇMP Connect', icon: 'forum' },
+          ...(isExec || isCoordinator || canManageUsers
+            ? [{ id: 'governance' as AppSection, label: 'Yönetim & Kişiler', icon: 'account_tree' }]
+            : [{ id: 'members' as AppSection, label: 'Üye Dizini', icon: 'groups' }]),
+        ];
+
+  const secondaryNavItems: NavItem[] = isEnsembleOnly
+    ? [
+        { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
+        { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
+        { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
+        { id: 'members', label: 'Üye Dizini', icon: 'groups' },
+        { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+        { id: 'documents', label: 'Belgeler', icon: 'folder_open' },
+        { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
+        { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
+      ]
+    : isAdvisory
+      ? [
+          { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
+          { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
+          { id: 'members', label: 'Üye Dizini', icon: 'groups' },
+          { id: 'documents', label: 'Belgeler', icon: 'folder_open' },
+          { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
+          { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
+        ]
+      : [
+          { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
+          { id: 'mail', label: 'E-posta Merkezi', icon: 'mail' },
+          { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
+          ...(isExec || isCoordinator || canManageUsers
+            ? [{ id: 'members' as AppSection, label: 'Üye Dizini & Profil', icon: 'groups' }]
+            : []),
+          ...(canManageDiagrams
+            ? [{ id: 'diagrams' as AppSection, label: 'Şemalar (Whiteboard)', icon: 'schema' }]
+            : []),
+          ...(isExec || isCoordinator
+            ? [{ id: 'secretariat' as AppSection, label: 'Yürütme Kurulu', icon: 'gavel' }]
+            : []),
+          { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
+          { id: 'production_lifecycle', label: 'Prodüksiyon Süreci', icon: 'movie_edit' },
+          { id: 'artist_portal', label: 'Sanatçı Portalı', icon: 'spatial_audio_off' },
+          { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
+          { id: 'open_calls', label: 'Açık Çağrılar & Jüri', icon: 'how_to_vote' },
+          { id: 'projects', label: 'Projeler & Hibeler', icon: 'work' },
+          { id: 'funding', label: 'Kaynak & Fon Takibi', icon: 'savings' },
+          { id: 'events', label: 'Etkinlikler & QR', icon: 'event' },
+          { id: 'relations', label: 'İlişkiler (CRM)', icon: 'handshake' },
+          { id: 'volunteers', label: 'Gönüllü Operasyonları', icon: 'volunteer_activism' },
+          { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+          { id: 'knowledge_graph', label: 'Bilgi Grafiği', icon: 'hub' },
+          { id: 'documents', label: 'Belge Kütüphanesi', icon: 'folder_open' },
+          { id: 'media_archive', label: 'Medya Arşivi', icon: 'perm_media' },
+          { id: 'assets', label: 'Varlık & Telif', icon: 'copyright' },
+          { id: 'resources', label: 'Kaynak & Salon', icon: 'inventory_2' },
+          { id: 'contracts', label: 'Sözleşmeler', icon: 'contract_edit' },
+          { id: 'budget', label: 'Bütçe & Mali Takip', icon: 'account_balance_wallet' },
+          { id: 'strategy', label: 'Stratejik Plan', icon: 'flag' },
+          { id: 'risks', label: 'Risk & Uyum', icon: 'shield' },
+          { id: 'analytics', label: 'Etki & Analitik', icon: 'monitoring' },
+          { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
+          { id: 'helpdesk', label: 'İç Destek Merkezi', icon: 'support_agent' },
+          ...(isExec || isCoordinator
+            ? [{ id: 'automation' as AppSection, label: 'Otomasyon Merkezi', icon: 'bolt' }]
+            : []),
+          { id: 'intelligence', label: 'CMP Intelligence', icon: 'auto_awesome' },
+          { id: 'templates', label: 'Şablon & Dışa Aktarım', icon: 'dashboard_customize' },
+          ...(isExec || canManageUsers
+            ? [{ id: 'audit' as AppSection, label: 'Denetim Kayıtları', icon: 'verified_user' }]
+            : []),
+          { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
+        ];
+
+  const institutionalNavGroups: { label: string; items: NavItem[]; alwaysExpanded?: boolean }[] = [
+    { label: 'Ana Menü', items: primaryNavItems, alwaysExpanded: true },
+    { label: 'Diğer Araçlar', items: secondaryNavItems },
+  ];
 
   const renderSidebar = (isMobileDrawer = false) => {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
     return (
-      <div className="h-full flex flex-col justify-between bg-white dark:bg-[#111622] border-r border-[#E8E8E8] dark:border-slate-800/90">
+      <div className="h-full flex flex-col justify-between bg-white dark:bg-[#111622] border-r border-[#E5E1D8] dark:border-slate-800/90">
         {/* Brand Header — vertical stack when collapsed so logo & toggle NEVER overlap */}
         <div
-          className={`border-b border-[#E8E8E8] dark:border-slate-800/80 shrink-0 ${
+          className={`border-b border-[#E5E1D8] dark:border-slate-800/80 shrink-0 ${
             collapsed
               ? 'py-3 px-2 flex flex-col items-center justify-center gap-2'
               : 'h-16 px-4 flex items-center justify-between gap-2'
@@ -953,29 +941,39 @@ export default function App() {
                 </div>
               )}
 
-              <nav className="space-y-2.5" aria-label="Ana gezinme">
+              <nav className="space-y-3" aria-label="Ana gezinme">
                 {institutionalNavGroups.map((group) => {
                   const hasActiveItem = group.items.some((item) => route.section === item.id);
-                  const isOpen = collapsed || hasActiveItem || openSidebarGroups[group.label] === true;
+                  const isOpen =
+                    collapsed ||
+                    Boolean(group.alwaysExpanded) ||
+                    hasActiveItem ||
+                    openSidebarGroups[group.label] === true;
                   return (
                     <div key={group.label}>
                       {!collapsed && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOpenSidebarGroups((prev) => ({
-                              ...prev,
-                              [group.label]: !isOpen,
-                            }))
-                          }
-                          aria-expanded={isOpen}
-                          className="w-full px-3 py-1.5 mb-0.5 rounded-lg flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/60 hover:text-[#1A1C1C] dark:hover:text-white transition-colors cursor-pointer"
-                        >
-                          <span className="truncate">{group.label}</span>
-                          <span className="material-symbols-outlined text-[15px] shrink-0">
-                            {isOpen ? 'expand_less' : 'expand_more'}
-                          </span>
-                        </button>
+                        group.alwaysExpanded ? (
+                          <p className="px-3 py-1 mb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#4A4E5A]/80 dark:text-slate-400">
+                            {group.label}
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSidebarGroups((prev) => ({
+                                ...prev,
+                                [group.label]: !isOpen,
+                              }))
+                            }
+                            aria-expanded={isOpen}
+                            className="w-full px-3 py-1.5 mb-0.5 rounded-lg flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#4A4E5A]/85 dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/60 hover:text-[#1A1C1C] dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            <span className="truncate">{group.label}</span>
+                            <span className="material-symbols-outlined text-[15px] shrink-0">
+                              {isOpen ? 'expand_less' : 'expand_more'}
+                            </span>
+                          </button>
+                        )
                       )}
                       {isOpen && (
                         <div className="space-y-0.5 mt-0.5">
@@ -1121,7 +1119,7 @@ export default function App() {
         : SECTION_LABELS[route.section];
 
   return (
-    <div className="min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden flex bg-[#F9F9F9] dark:bg-[#0D1117] text-[#1A1C1C] dark:text-[#F1F5F9]">
+    <div className="min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden flex bg-[#F7F5F0] dark:bg-[#0D1117] text-[#1A1C1C] dark:text-[#F1F5F9]">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 h-full transition-all duration-200 ${
@@ -1146,7 +1144,7 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden">
         {/* Sticky Topbar (64px) */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 border-b border-[#E8E8E8] dark:border-slate-800/80 bg-white/95 dark:bg-[#111622]/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 border-b border-[#E5E1D8] dark:border-slate-800/80 bg-white/95 dark:bg-[#111622]/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1368,11 +1366,16 @@ export default function App() {
                   initialOpenTaskId={openTaskId}
                   triggerNewModal={newTaskSignal}
                   onTasksChanged={() => void refreshCoreData(false)}
+                  onNavigatePath={navigateToPath}
                 />
               )}
 
+              {route.section === 'timeline' && (
+                <TimelineWorkspace units={units} onNavigatePath={navigateToPath} />
+              )}
+
               {route.section === 'calendar' && (
-                <CalendarWorkspace units={units} isExecutive={isExec} />
+                <CalendarWorkspace units={units} isExecutive={isExec} onNavigatePath={navigateToPath} />
               )}
 
               {route.section === 'diagrams' &&
@@ -1406,7 +1409,7 @@ export default function App() {
               )}
 
               {ENTERPRISE_SECTIONS.has(route.section) && (
-                <EnterpriseModulesWorkspace section={route.section as EnterpriseSection} />
+                <EnterpriseModulesWorkspace section={route.section as EnterpriseSection} users={users} />
               )}
 
               {(route.section === 'projects' || route.section === 'events' || route.section === 'surveys') && (
@@ -1499,6 +1502,123 @@ export default function App() {
         onClose={() => setSearchOpen(false)}
         onNavigatePath={navigateToPath}
       />
+
+      {/* Non-dismissible Forced Password Update Gate */}
+      {Boolean(user.mustResetPassword) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Zorunlu Parola Güncellemesi"
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPwError(null);
+              if (pwNext.length < 8) {
+                setPwError('Yeni parola en az 8 karakter olmalıdır.');
+                return;
+              }
+              if (pwNext !== pwConfirm) {
+                setPwError('Yeni parolalar eşleşmiyor.');
+                return;
+              }
+              setPwSaving(true);
+              try {
+                await apiRequest('/auth/change-password', {
+                  method: 'POST',
+                  body: { currentPassword: pwCurrent, newPassword: pwNext },
+                });
+                setPwCurrent('');
+                setPwNext('');
+                setPwConfirm('');
+                setAuthContext((prev) =>
+                  prev ? { ...prev, user: { ...prev.user, mustResetPassword: false } } : null,
+                );
+              } catch (err: any) {
+                setPwError(err?.message || 'Parola güncellenemedi.');
+              } finally {
+                setPwSaving(false);
+              }
+            }}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 p-6 shadow-2xl space-y-4 cmp-modal-enter"
+          >
+            <div>
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#004AC6] dark:text-blue-400">
+                HESAP GÜVENLİĞİ
+              </p>
+              <h2 className="text-lg font-bold text-[#1A1C1C] dark:text-white mt-1">
+                Parolanızı Güncellemeniz Gerekiyor
+              </h2>
+              <p className="text-xs text-[#4A4E5A] dark:text-slate-300 mt-1 leading-relaxed">
+                Hesabınız için zorunlu parola yenileme tanımlanmıştır. Devam etmek için mevcut parolanızı doğrulayıp yeni bir parola belirleyin.
+              </p>
+            </div>
+
+            {pwError && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+                {pwError}
+              </div>
+            )}
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">Mevcut Parola</label>
+                <input
+                  type="password"
+                  required
+                  value={pwCurrent}
+                  onChange={(e) => setPwCurrent(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">
+                  Yeni Parola (en az 8 karakter)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={pwNext}
+                  onChange={(e) => setPwNext(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">
+                  Yeni Parola (Tekrar)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={pwConfirm}
+                  onChange={(e) => setPwConfirm(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="h-9 px-3 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-xs font-medium text-[#4A4E5A] dark:text-slate-300 hover:bg-[#EFECE4]/60 cursor-pointer"
+              >
+                Oturumu Kapat
+              </button>
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {pwSaving ? 'Kaydediliyor...' : 'Parolayı Güncelle'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

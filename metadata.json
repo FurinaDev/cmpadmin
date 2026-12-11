@@ -1,0 +1,6 @@
+{
+  "name": "ÇMP Core",
+  "description": "Çağdaş Müzik Platformu kurumsal görev yönetimi, yönetişim, koordinasyon ve Ensemble Consensus sanatsal üretim çalışma alanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

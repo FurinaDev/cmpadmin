@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html class="h-full bg-slate-50" lang="tr">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>ÇMP Connect - Kurumsal İç İletişim</title>
+<!-- Google Fonts: Poppins & DM Sans -->
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Poppins:wght@500;600;700&display=swap" rel="stylesheet"/>
+<!-- Tailwind CSS v3 with Forms & Container Queries plugins -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>
+   tailwind.config = {
+     theme: {
+       extend: {
+         fontFamily: {
+           sans: ['"DM Sans"', 'sans-serif'],
+           display: ['Poppins', 'sans-serif'],
+         },
+         colors: {
+           primary: {
+             DEFAULT: '#2563eb',
+             hover: '#1d4ed8',
+             50: '#eff6ff',
+             100: '#dbeafe',
+             600: '#2563eb',
+             700: '#1d4ed8',
+           },
+           corporate: {
+             dark: '#111827',
+             muted: '#64748b',
+             border: '#e2e8f0',
+             sidebar: '#f8fafc',
+           }
+         }
+       }
+     }
+   }
+ </script>
+<style data-purpose="custom-scrollbars">
+   /* Subtle custom scrollbar for channel list and chat view */
+   ::-webkit-scrollbar {
+     width: 5px;
+     height: 5px;
+   }
+   ::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   ::-webkit-scrollbar-thumb {
+     background: #cbd5e1;
+     border-radius: 9999px;
+   }
+   ::-webkit-scrollbar-thumb:hover {
+     background: #94a3b8;
+   }
+</style>
+</head>
+<body class="h-full flex flex-col font-sans text-slate-800 antialiased overflow-hidden select-none">
+<!-- BEGIN: TopBar -->
+<header class="h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between shrink-0 z-30" data-purpose="app-header">
+<!-- Breadcrumbs Section -->
+<div class="flex items-center space-x-2 text-sm">
+<span class="text-slate-500 font-medium hover:text-slate-700 cursor-pointer transition">ÇMP Core</span>
+<span class="text-slate-300">/</span>
+<span class="text-slate-900 font-semibold tracking-tight">ÇMP Connect</span>
+</div>
+<!-- Search, Actions & User Controls -->
+<div class="flex items-center space-x-3">
+<!-- Search Input with Keyboard Shortcut -->
+<div class="relative w-64 md:w-80" data-purpose="global-search">
+<span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</span>
+<input class="w-full text-xs pl-9 pr-10 py-1.5 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-full focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition" placeholder="Ara..." type="text"/>
+<div class="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none">
+<kbd class="text-[10px] bg-white border border-slate-200 text-slate-400 font-medium px-1.5 py-0.5 rounded shadow-sm">⌘K</kbd>
+</div>
+</div>
+<!-- + Yeni Görev Primary CTA -->
+<button class="inline-flex items-center space-x-1.5 bg-primary hover:bg-primary-hover text-white px-3.5 py-1.5 rounded-full text-xs font-medium shadow-sm transition" type="button">
+<svg class="w-3.5 h-3.5 stroke-[2.5]" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 4.5v15m7.5-7.5h-15" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span>Yeni Görev</span>
+</button>
+<!-- Notification Bell with Counter Badge -->
+<div class="relative">
+<button aria-label="Bildirimler" class="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-full transition relative" type="button">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+<!-- Badge -->
+<span class="absolute top-0.5 right-0.5 bg-red-500 text-white text-[9px] font-bold rounded-full w-4 h-4 flex items-center justify-center border-2 border-white">
+           1
+         </span>
+</button>
+</div>
+<!-- Dark Mode Toggle Button -->
+<button aria-label="Karanlık Mod Değiştir" class="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-full transition" type="button">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</button>
+</div>
+</header>
+<!-- END: TopBar -->
+<!-- Body Content: Sidebar + Channel Tree + Main Chat -->
+<div class="flex-1 flex overflow-hidden">
+<!-- BEGIN: LeftIconRail -->
+<nav aria-label="Ana Menü" class="w-16 bg-white border-r border-slate-200 flex flex-col items-center justify-between py-3 shrink-0 z-20" data-purpose="global-navigation-rail">
+<!-- Top Rail Module Icons -->
+<div class="flex flex-col items-center space-y-3 w-full">
+<!-- Logo / Brand Symbol -->
+<a class="w-9 h-9 rounded-full bg-slate-900 text-white font-bold flex items-center justify-center text-[10px] tracking-wider mb-1 ring-2 ring-slate-100 hover:scale-105 transition" href="#" title="ÇMP Kurumsal Portal">
+         ÇMP
+       </a>
+<!-- Module 1: Dashboard -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Pano">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 2: Chat / Messages (ACTIVE) -->
+<a class="w-10 h-10 rounded-xl bg-primary text-white flex items-center justify-center shadow-md shadow-blue-500/20 transition-all hover:bg-primary-hover" href="#" title="ÇMP Connect - Mesajlaşma">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l-5 20 5v-5z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</a>
+<!-- Module 3: Tasks -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Görevler">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 4: Calendar -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Takvim">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 5: Announcements -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Duyuru &amp; Bülten">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 6: Projects -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Projeler">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 7: Event Log / Archive -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Arşiv &amp; Plan">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 8: Analytics -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Raporlama">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 9: Messages / Mail -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="İletişim &amp; Posta">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 10: Sanat & Repertuar (Music Note) -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Sanat / Repertuar">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12 0c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+<!-- Module 11: Belge Yönetimi (Folder) -->
+<a class="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition" href="#" title="Belgeler">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path>
+</svg>
+</a>
+</div>
+<!-- Bottom User Avatar Rail -->
+<div class="pt-2">
+<button class="w-8 h-8 rounded-full bg-blue-100 text-primary font-bold text-xs flex items-center justify-center border border-blue-200 hover:ring-2 hover:ring-primary transition" title="Hesap Profili: E" type="button">
+         E
+       </button>
+</div>
+</nav>
+<!-- END: LeftIconRail -->
+<!-- BEGIN: ChannelsSidebar -->
+<aside class="w-64 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0 overflow-y-auto" data-purpose="channel-navigation-tree">
+<!-- ÇMP Connect Title & Creation Action Header -->
+<div class="p-4 pb-3 flex items-start justify-between">
+<div>
+<h2 class="text-sm font-semibold text-slate-900 tracking-tight">ÇMP Connect</h2>
+<p class="text-[10px] font-semibold tracking-wider text-slate-400 uppercase mt-0.5">KURUMSAL İÇ İLETİŞİM</p>
+</div>
+<div class="flex items-center space-x-1">
+<!-- Add Channel Button -->
+<button class="w-6 h-6 border border-slate-200 bg-white hover:bg-slate-100 rounded flex items-center justify-center text-slate-600 transition shadow-2xs" title="Yeni Kanal Aç" type="button">
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 4v16m8-8H4" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<!-- Direct Message Button -->
+<button class="w-6 h-6 border border-slate-200 bg-white hover:bg-slate-100 rounded flex items-center justify-center text-slate-600 transition shadow-2xs" title="Doğrudan Mesaj Başlat" type="button">
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+</div>
+</div>
+<!-- Channel Tree Groups -->
+<div class="px-2 space-y-4 pb-8 text-xs font-medium">
+<!-- SECTION 1: GENEL KANALLAR -->
+<div>
+<div class="px-2.5 py-1 text-[11px] font-semibold text-slate-400 tracking-wider uppercase">
+           GENEL KANALLAR
+         </div>
+<div class="space-y-0.5 mt-1">
+<!-- Active Channel Item: duyurular -->
+<a class="flex items-center px-2.5 py-1.5 rounded-md bg-slate-900 text-white font-medium shadow-xs group transition" href="#">
+<span class="mr-2 text-slate-400 group-hover:text-white transition">#</span>
+<span>duyurular</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition" href="#">
+<span class="mr-2 text-slate-400">#</span>
+<span>genel-ekip</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition" href="#">
+<span class="mr-2 text-slate-400">#</span>
+<span>organizasyon</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition" href="#">
+<span class="mr-2 text-slate-400">#</span>
+<span>fikirler</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition" href="#">
+<span class="mr-2 text-slate-400">#</span>
+<span>etkinlikler</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition" href="#">
+<span class="mr-2 text-slate-400">#</span>
+<span>yardim</span>
+</a>
+</div>
+</div>
+<!-- SECTION 2: BİRİM & YÜRÜTME KANALLARI -->
+<div>
+<div class="px-2.5 py-1 text-[11px] font-semibold text-slate-400 tracking-wider uppercase">
+           BİRİM &amp; YÜRÜTME KANALLARI
+         </div>
+<div class="space-y-0.5 mt-1">
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>yurutme-kurulu</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>kurumsal-iletisim</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>insan-kaynaklari</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>sanat</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>etkinlik-yonetimi</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>proje-yonetimi</span>
+</a>
+</div>
+</div>
+<!-- SECTION 3: ENSEMBLE & PROJE KANALLARI -->
+<div>
+<div class="px-2.5 py-1 text-[11px] font-semibold text-slate-400 tracking-wider uppercase">
+           ENSEMBLE &amp; PROJE KANALLARI
+         </div>
+<div class="space-y-0.5 mt-1">
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>ensemble-consensus</span>
+</a>
+<a class="flex items-center px-2.5 py-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 transition group" href="#">
+<svg class="w-3.5 h-3.5 mr-2 text-slate-400 group-hover:text-slate-600 transition" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>turne-viyana-2026</span>
+</a>
+</div>
+</div>
+</div>
+</aside>
+<!-- END: ChannelsSidebar -->
+<!-- BEGIN: MainContentArea -->
+<main class="flex-1 flex flex-col bg-white overflow-hidden" data-purpose="conversation-view">
+<!-- Sub-header: Current Channel Info & Secondary Search -->
+<div class="h-14 px-6 border-b border-slate-200 flex items-center justify-between shrink-0 bg-white">
+<!-- Channel Title and Meta Description -->
+<div>
+<div class="flex items-center space-x-1.5">
+<h1 class="text-base font-bold text-slate-900 tracking-tight">#duyurular</h1>
+</div>
+<p class="text-xs text-slate-500 mt-0.5">Resmi kurum duyuruları ve bildirim akışı (yalnızca yetkililer yayınlar).</p>
+</div>
+<!-- In-channel Search and Pin Actions -->
+<div class="flex items-center space-x-2">
+<!-- Channel Local Search -->
+<div class="relative w-56">
+<span class="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</span>
+<input class="w-full text-xs pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-md placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition" placeholder="Kanalda ara..." type="text"/>
+</div>
+<!-- Sabit (Pinned) Button -->
+<button class="inline-flex items-center space-x-1 border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-md text-xs font-medium transition shadow-2xs" type="button">
+<svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span>Sabit</span>
+</button>
+</div>
+</div>
+<!-- Feed / Message Timeline Canvas -->
+<div class="flex-1 overflow-y-auto p-6 flex flex-col justify-center items-center" data-purpose="chat-messages-container">
+<!-- Institutional Empty State as captured in the application snapshot -->
+<div class="text-center max-w-md px-4 py-8">
+<p class="text-sm text-slate-500 font-normal leading-relaxed">
+           Bu konuşmada henüz mesaj bulunmuyor. İlk mesajı aşağıdan yazabilirsiniz.
+         </p>
+</div>
+</div>
+<!-- Bottom Message Composer -->
+<div class="p-4 bg-white border-t border-slate-200 shrink-0" data-purpose="message-input-box">
+<div class="border border-slate-200 rounded-xl shadow-xs bg-white focus-within:border-slate-400 focus-within:ring-1 focus-within:ring-slate-400 transition">
+<!-- Textarea Input Area -->
+<textarea class="w-full px-4 pt-3 pb-2 text-xs text-slate-800 placeholder-slate-400 border-none resize-none focus:ring-0 focus:outline-none" placeholder="Mesaj yazın... (Yalnızca yetkililer yazabilir)" rows="2"></textarea>
+<!-- Composer Toolbar Controls -->
+<div class="px-3 pb-2 pt-1 flex items-center justify-between border-t border-slate-100">
+<!-- Text Formatting Tools -->
+<div class="flex items-center space-x-1 text-slate-400">
+<button class="p-1 hover:text-slate-600 rounded transition" title="Kalın (Ctrl+B)" type="button">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M6 12h8a4 4 0 100-8H6v8zm0 0h9a4 4 0 110 8H6v-8z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"></path>
+</svg>
+</button>
+<button class="p-1 hover:text-slate-600 rounded transition" title="İtalik (Ctrl+I)" type="button">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M10 20l4-16m4 0h-6M10 20H4" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<button class="p-1 hover:text-slate-600 rounded transition" title="Dosya Ekle" type="button">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<button class="p-1 hover:text-slate-600 rounded transition" title="İfade / Emoji" type="button">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+</div>
+<!-- Send Action Button -->
+<button class="inline-flex items-center space-x-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium px-3.5 py-1.5 rounded-lg transition shadow-xs" type="button">
+<span>Gönder</span>
+<svg class="w-3.5 h-3.5 rotate-45 transform -translate-y-0.5" fill="none" stroke="currentColor" viewbox="0 0 24 24">
+<path d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+</div>
+</div>
+</div>
+</main>
+<!-- END: MainContentArea -->
+</div>
+</body>
+</html>

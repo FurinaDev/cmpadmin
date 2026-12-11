@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { GLOBAL_ROLE_LABELS, type GlobalRole } from '../../domain/types.ts';
 
 /* ============================================================================
@@ -710,9 +711,9 @@ export function ConfirmationDialog({
   }, [open, onCancel]);
 
   if (!open) return null;
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={onCancel}
     >
       <div
@@ -739,6 +740,7 @@ export function ConfirmationDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

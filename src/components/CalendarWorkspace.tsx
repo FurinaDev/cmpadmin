@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Calendar as CalendarIcon,
@@ -109,6 +110,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
   const [formDesc, setFormDesc] = useState('');
   const [formUnitId, setFormUnitId] = useState<string>(lockedUnitId ? String(lockedUnitId) : '');
   const [formSharedToMaster, setFormSharedToMaster] = useState(true);
+  const [showExtraCreateFields, setShowExtraCreateFields] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncingGoogle, setSyncingGoogle] = useState(false);
 
@@ -132,6 +134,18 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
     const timer = setInterval(loadEvents, 30000);
     return () => clearInterval(timer);
   }, [loadEvents]);
+
+  useEffect(() => {
+    if (!showCreateForm && !selectedItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCreateForm(false);
+        setSelectedItem(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCreateForm, selectedItem]);
 
   const monthDays = useMemo(() => {
     const year = cursorDate.getFullYear();
@@ -278,12 +292,15 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
     }
   }
 
-  async function handleGoogleCalendarSync() {
+  async function handleGoogleCalendarSync(calendarEventId?: number) {
     setSyncingGoogle(true);
     setError('');
     setFeedback('');
     try {
-      const res = await api.post<{ message?: string; syncedCount?: number }>('/google-workspace/calendar/sync', {});
+      const res = await api.post<{ message?: string; syncedCount?: number; ok?: boolean; unconfigured?: boolean }>(
+        '/google-workspace/calendar/sync',
+        calendarEventId ? { calendarEventId } : {},
+      );
       setFeedback(
         res.message || `Google Takvim senkronizasyonu tamamlandı (${res.syncedCount ?? 0} kayıt).`,
       );
@@ -291,7 +308,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
     } catch (err: any) {
       setError(
         err?.message ||
-          'Google Takvim bağlı değil. Ayarlar > Google Workspace bölümünden bağlantı durumunu kontrol edebilirsiniz.',
+          'Google Takvim bağlı değil. Ayarlar & Yönetim > Google Workspace bölümünden bağlantı durumunu kontrol edebilirsiniz.',
       );
     } finally {
       setSyncingGoogle(false);
@@ -459,125 +476,200 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Inline Creation Panel */}
-      {showCreateForm && (
-        <form onSubmit={handleCreateEvent} className="bg-white dark:bg-[#161B22] border border-[#004AC6]/25 dark:border-blue-900 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-[#E8E8E8] dark:border-slate-800 pb-3">
-            <h2 className="text-sm font-bold text-[#1A1C1C] dark:text-white">Yeni Takvim Kaydı Oluştur</h2>
-            <button type="button" onClick={() => setShowCreateForm(false)} className="text-[#434655] dark:text-slate-400 hover:text-[#1A1C1C] dark:hover:text-white cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-2">
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Başlık *</label>
-              <input
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                required
-                placeholder="Örn: Sanat Kurulu Sezon Değerlendirme Toplantısı"
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100 focus:border-[#004AC6] outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Kategori</label>
-              <select
-                value={formCategory}
-                onChange={(e) => setFormCategory(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Tarih *</label>
-              <input
-                type="date"
-                value={formDate}
-                onChange={(e) => setFormDate(e.target.value)}
-                required
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Saat</label>
-              <input
-                type="time"
-                value={formTime}
-                onChange={(e) => setFormTime(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Konum / Salon</label>
-              <input
-                value={formLocation}
-                onChange={(e) => setFormLocation(e.target.value)}
-                placeholder="Örn: Çevrimiçi / Salon A"
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Google Meet URL (Opsiyonel)</label>
-              <input
-                type="url"
-                value={formGoogleMeetUrl}
-                onChange={(e) => setFormGoogleMeetUrl(e.target.value)}
-                placeholder="https://meet.google.com/..."
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              />
-            </div>
-            {!lockedUnitId && (
-              <div>
-                <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Bağlı Koordinatörlük (Opsiyonel)</label>
-                <select
-                  value={formUnitId}
-                  onChange={(e) => setFormUnitId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+      {/* Right Slide-Over Drawer: New Calendar Event */}
+      {showCreateForm &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] flex justify-end bg-slate-950/45 backdrop-blur-xs"
+            onClick={() => setShowCreateForm(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Yeni Takvim Kaydı"
+          >
+          <form
+            onSubmit={handleCreateEvent}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md h-full overflow-y-auto bg-white dark:bg-[#161B22] border-l border-[#E8E8E8] dark:border-slate-800 p-6 flex flex-col justify-between gap-5 shadow-2xl cmp-modal-enter"
+          >
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-[#E8E8E8] dark:border-slate-800 pb-3">
+                <div>
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-[#004AC6] dark:text-blue-400">
+                    HIZLI PLANLAMA
+                  </p>
+                  <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">Yeni Takvim Kaydı</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  aria-label="Çekmeceyi kapat"
+                  className="p-1.5 rounded-lg text-[#434655] dark:text-slate-400 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  <option value="">Kurum Geneli (Ana Takvim)</option>
-                  {units.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name}
-                    </option>
-                  ))}
-                </select>
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            )}
-            <div className="md:col-span-2">
-              <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">Açıklama</label>
-              <input
-                value={formDesc}
-                onChange={(e) => setFormDesc(e.target.value)}
-                placeholder="Gündem, katılımcı veya hazırlık notu..."
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
-              />
+
+              {/* 4 Primary Fields */}
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                    Başlık *
+                  </label>
+                  <input
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    required
+                    autoFocus
+                    placeholder="Örn: Sanat Kurulu Sezon Değerlendirme Toplantısı"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100 focus:border-[#004AC6] outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                      Tarih *
+                    </label>
+                    <input
+                      type="date"
+                      value={formDate}
+                      onChange={(e) => setFormDate(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                      Saat *
+                    </label>
+                    <input
+                      type="time"
+                      value={formTime}
+                      onChange={(e) => setFormTime(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                    Kategori
+                  </label>
+                  <select
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Collapsible Optional Fields */}
+              <div className="pt-2 border-t border-[#E8E8E8] dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowExtraCreateFields((v) => !v)}
+                  className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  {showExtraCreateFields ? '− Ek Seçenekleri Gizle' : '+ Ek Seçenekler (Konum, Birim, Meet, Not)'}
+                </button>
+
+                {showExtraCreateFields && (
+                  <div className="mt-3 space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                        Konum / Salon
+                      </label>
+                      <input
+                        value={formLocation}
+                        onChange={(e) => setFormLocation(e.target.value)}
+                        placeholder="Örn: Çevrimiçi / Salon A"
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+                      />
+                    </div>
+                    {!lockedUnitId && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                          Bağlı Koordinatörlük
+                        </label>
+                        <select
+                          value={formUnitId}
+                          onChange={(e) => setFormUnitId(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+                        >
+                          <option value="">Kurum Geneli (Ana Takvim)</option>
+                          {units.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                        Google Meet Bağlantısı
+                      </label>
+                      <input
+                        type="url"
+                        value={formGoogleMeetUrl}
+                        onChange={(e) => setFormGoogleMeetUrl(e.target.value)}
+                        placeholder="https://meet.google.com/..."
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
+                        Açıklama
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={formDesc}
+                        onChange={(e) => setFormDesc(e.target.value)}
+                        placeholder="Gündem, katılımcı veya hazırlık notu..."
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-sm text-[#1A1C1C] dark:text-slate-100"
+                      />
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#434655] dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formSharedToMaster}
+                        onChange={(e) => setFormSharedToMaster(e.target.checked)}
+                        className="rounded border-[#E8E8E8] text-[#004AC6]"
+                      />
+                      Kurumsal Ana Takvime yansıt
+                    </label>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <label className="inline-flex items-center gap-2 text-xs text-[#434655] dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={formSharedToMaster}
-                onChange={(e) => setFormSharedToMaster(e.target.checked)}
-                className="rounded border-[#E8E8E8] text-[#004AC6]"
-              />
-              Kurumsal Ana Takvime yansıt
-            </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-[#004AC6] text-white text-xs font-semibold hover:bg-[#003EA6] disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? 'Kaydediliyor...' : 'Takvime Ekle'}
-            </button>
-          </div>
-        </form>
-      )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E8E8E8] dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-xs font-medium text-[#434655] dark:text-slate-300 cursor-pointer"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-xl bg-[#004AC6] text-white text-xs font-semibold hover:bg-[#003EA6] disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'Kaydediliyor...' : 'Takvime Ekle'}
+              </button>
+            </div>
+          </form>
+        </div>,
+          document.body,
+        )}
 
       {/* Toolbar */}
       <div className="bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-800 rounded-2xl p-4 space-y-3">
@@ -666,9 +758,9 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Main Layout */}
+      {/* Main Layout (Always Full-Width Calendar Grid) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <div className={selectedItem ? 'xl:col-span-8' : 'xl:col-span-12'}>
+        <div className="xl:col-span-12">
           {loading ? (
             <div className="bg-white border border-[#E8E8E8] rounded-xl p-12 text-center text-sm text-[#434655]">
               Takvim yükleniyor...
@@ -963,162 +1055,200 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Inline Event Detail & Accessible Move Menu */}
-        {selectedItem && (
-          <div className="xl:col-span-4 bg-white border border-[#E8E8E8] rounded-xl p-5 space-y-4 h-fit">
-            <div className="flex items-start justify-between gap-2 border-b border-[#E8E8E8] pb-3">
-              <div>
-                <span
-                  className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded mb-1.5"
-                  style={{ backgroundColor: `${selectedItem.colorHex}18`, color: selectedItem.colorHex }}
-                >
-                  {selectedItem.sourceType === 'task'
-                    ? 'Görev Termini'
-                    : selectedItem.sourceType === 'event'
-                      ? 'Kurumsal Etkinlik'
-                      : selectedItem.sourceType === 'rehearsal'
-                        ? 'Ensemble Provası'
-                        : 'Takvim Kaydı'}
-                </span>
-                <h3 className="text-base font-bold text-[#1A1C1C]">{selectedItem.title}</h3>
-              </div>
-              <button type="button" onClick={() => setSelectedItem(null)} className="text-[#434655] hover:text-[#1A1C1C]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2.5 text-xs text-[#434655]">
-              <div className="flex items-center gap-2">
-                <CalendarIcon className="w-4 h-4 text-[#004AC6]" />
-                <span className="font-medium text-[#1A1C1C]">{selectedItem.startAt.slice(0, 10)}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[#004AC6]" />
-                <span>{selectedItem.startAt.slice(11, 16) || 'Gün içi'}</span>
-              </div>
-              {selectedItem.location && (
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-[#004AC6]" />
-                  <span>{selectedItem.location}</span>
-                </div>
-              )}
-              {selectedItem.unitName && (
-                <div className="flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-[#004AC6]" />
-                  <span>{selectedItem.unitName}</span>
-                </div>
-              )}
-              {selectedItem.description && (
-                <p className="p-3 rounded-lg bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 leading-relaxed">
-                  {selectedItem.description}
-                </p>
-              )}
-            </div>
-
-            {onNavigatePath && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5E1D8] dark:border-slate-800">
-                {selectedItem.sourceType === 'task' && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigatePath('/tasks', { taskId: selectedItem.numericId })}
-                    className="px-3 py-1.5 rounded-lg bg-[#004AC6] text-white text-xs font-semibold hover:bg-[#003EA6] cursor-pointer"
+        {/* Right Slide-Over Drawer: Event Detail & Accessible Move Menu */}
+        {selectedItem &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[60] flex justify-end bg-slate-950/45 backdrop-blur-xs"
+              onClick={() => setSelectedItem(null)}
+              role="dialog"
+              aria-modal="true"
+              aria-label={selectedItem.title}
+            >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md h-full overflow-y-auto bg-white dark:bg-[#161B22] border-l border-[#E8E8E8] dark:border-slate-800 p-6 space-y-4 shadow-2xl cmp-modal-enter"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-[#E8E8E8] dark:border-slate-800 pb-3">
+                <div>
+                  <span
+                    className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded mb-1.5"
+                    style={{ backgroundColor: `${selectedItem.colorHex}18`, color: selectedItem.colorHex }}
                   >
-                    Görev Panosuna Git
-                  </button>
-                )}
+                    {selectedItem.sourceType === 'task'
+                      ? 'Görev Termini'
+                      : selectedItem.sourceType === 'event'
+                        ? 'Kurumsal Etkinlik'
+                        : selectedItem.sourceType === 'rehearsal'
+                          ? 'Ensemble Provası'
+                          : 'Takvim Kaydı'}
+                  </span>
+                  <h3 className="text-base font-bold text-[#1A1C1C] dark:text-white">{selectedItem.title}</h3>
+                </div>
                 <button
                   type="button"
-                  onClick={() => onNavigatePath('/timeline')}
-                  className="px-3 py-1.5 rounded-lg border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 cursor-pointer"
+                  onClick={() => setSelectedItem(null)}
+                  aria-label="Detayı kapat"
+                  className="p-1.5 rounded-lg text-[#434655] dark:text-slate-400 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  İlerleme Çizelgesi
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            )}
 
-            {/* Accessible Keyboard & Mobile Move Menu */}
-            {selectedItem.editable && (
-              <div className="pt-3 border-t border-[#E8E8E8] space-y-2.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#434655]">
-                  Tarih & Saat Taşı (Klavye & Mobil Alternatif)
-                </p>
+              <div className="space-y-2.5 text-xs text-[#434655] dark:text-slate-300">
                 <div className="flex items-center gap-2">
+                  <CalendarIcon className="w-4 h-4 text-[#004AC6]" />
+                  <span className="font-medium text-[#1A1C1C] dark:text-white">{selectedItem.startAt.slice(0, 10)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#004AC6]" />
+                  <span>{selectedItem.startAt.slice(11, 16) || 'Gün içi'}</span>
+                </div>
+                {selectedItem.location && (
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-[#004AC6]" />
+                    <span>{selectedItem.location}</span>
+                  </div>
+                )}
+                {selectedItem.unitName && (
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#004AC6]" />
+                    <span>{selectedItem.unitName}</span>
+                  </div>
+                )}
+                {selectedItem.description && (
+                  <p className="p-3 rounded-lg bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    {selectedItem.description}
+                  </p>
+                )}
+              </div>
+
+              {onNavigatePath && (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5E1D8] dark:border-slate-800">
+                  {selectedItem.sourceType === 'task' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedItem(null);
+                        onNavigatePath('/tasks', { taskId: selectedItem.numericId });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#004AC6] text-white text-xs font-semibold hover:bg-[#003EA6] cursor-pointer"
+                    >
+                      Görev Panosuna Git
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
-                      const d = new Date(`${selectedItem.startAt.slice(0, 10)}T12:00:00`);
-                      d.setDate(d.getDate() - 1);
-                      moveEventToDateTime(selectedItem, formatIsoDate(d));
+                      setSelectedItem(null);
+                      onNavigatePath('/timeline');
                     }}
-                    className="flex-1 py-2 rounded-lg border border-[#E8E8E8] text-xs font-medium text-[#1A1C1C] hover:bg-[#F3F3F3]"
+                    className="px-3 py-1.5 rounded-lg border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 cursor-pointer"
                   >
-                    ← 1 Gün Önce
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = new Date(`${selectedItem.startAt.slice(0, 10)}T12:00:00`);
-                      d.setDate(d.getDate() + 1);
-                      moveEventToDateTime(selectedItem, formatIsoDate(d));
-                    }}
-                    className="flex-1 py-2 rounded-lg border border-[#E8E8E8] text-xs font-medium text-[#1A1C1C] hover:bg-[#F3F3F3]"
-                  >
-                    1 Gün Sonra →
+                    İlerleme Çizelgesi
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="date"
-                    aria-label="Yeni tarih seç"
-                    value={selectedItem.startAt.slice(0, 10)}
-                    onChange={(e) => {
-                      if (e.target.value) moveEventToDateTime(selectedItem, e.target.value);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-[#E8E8E8] bg-[#F9F9F9] text-xs text-[#1A1C1C]"
-                  />
-                  <select
-                    aria-label="Yeni saat seç"
-                    value={selectedItem.startAt.includes('T') ? `${selectedItem.startAt.slice(11, 13)}:00` : '14:00'}
-                    onChange={(e) => moveEventToDateTime(selectedItem, selectedItem.startAt.slice(0, 10), e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg border border-[#E8E8E8] bg-[#F9F9F9] text-xs text-[#1A1C1C]"
-                  >
-                    {HOURS_SLOTS.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
+              )}
 
-            {selectedItem.sourceType === 'calendar_event' && selectedItem.editable && (
-              <div className="pt-3 border-t border-[#E8E8E8] flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleToggleShareToMaster(selectedItem)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                    selectedItem.sharedToMaster
-                      ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#004AC6]'
-                      : 'bg-white border-[#E8E8E8] text-[#434655] hover:bg-[#F3F3F3]'
-                  }`}
-                >
-                  {selectedItem.sharedToMaster ? 'Ana Takvimde Paylaşılıyor' : 'Ana Takvime Yansıt'}
-                </button>
-                {(isExecutive || selectedItem.editable) && (
+              {/* Accessible Keyboard & Mobile Move Menu */}
+              {selectedItem.editable && (
+                <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800 space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
+                    Tarih & Saat Taşı
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const d = new Date(`${selectedItem.startAt.slice(0, 10)}T12:00:00`);
+                        d.setDate(d.getDate() - 1);
+                        moveEventToDateTime(selectedItem, formatIsoDate(d));
+                      }}
+                      className="flex-1 py-2 rounded-lg border border-[#E8E8E8] dark:border-slate-700 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      ← 1 Gün Önce
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const d = new Date(`${selectedItem.startAt.slice(0, 10)}T12:00:00`);
+                        d.setDate(d.getDate() + 1);
+                        moveEventToDateTime(selectedItem, formatIsoDate(d));
+                      }}
+                      className="flex-1 py-2 rounded-lg border border-[#E8E8E8] dark:border-slate-700 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      1 Gün Sonra →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      aria-label="Yeni tarih seç"
+                      value={selectedItem.startAt.slice(0, 10)}
+                      onChange={(e) => {
+                        if (e.target.value) moveEventToDateTime(selectedItem, e.target.value);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-xs text-[#1A1C1C] dark:text-white"
+                    />
+                    <select
+                      aria-label="Yeni saat seç"
+                      value={selectedItem.startAt.includes('T') ? `${selectedItem.startAt.slice(11, 13)}:00` : '14:00'}
+                      onChange={(e) => moveEventToDateTime(selectedItem, selectedItem.startAt.slice(0, 10), e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-xs text-[#1A1C1C] dark:text-white"
+                    >
+                      {HOURS_SLOTS.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {selectedItem.sourceType === 'calendar_event' && (
+                <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800 space-y-2.5">
                   <button
                     type="button"
-                    onClick={() => handleDeleteItem(selectedItem)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50"
+                    disabled={syncingGoogle}
+                    onClick={() => void handleGoogleCalendarSync(selectedItem.numericId)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Sil
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#004AC6] ${syncingGoogle ? 'animate-spin' : ''}`} />
+                    <span>Google Takvime Gönder / Eşitle</span>
                   </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+
+                  {selectedItem.editable && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleShareToMaster(selectedItem)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                          selectedItem.sharedToMaster
+                            ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#004AC6]'
+                            : 'bg-white dark:bg-slate-900 border-[#E8E8E8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3]'
+                        }`}
+                      >
+                        {selectedItem.sharedToMaster ? 'Ana Takvimde Paylaşılıyor' : 'Ana Takvime Yansıt'}
+                      </button>
+                      {(isExecutive || selectedItem.editable) && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteItem(selectedItem)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Sil
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>,
+            document.body,
+          )}
       </div>
     </div>
   );

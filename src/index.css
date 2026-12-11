@@ -96,7 +96,7 @@
   .cmp-page-enter,
   .cmp-modal-enter,
   .cmp-msg-enter {
-    animation: cmpFadeIn 150ms ease-out both;
+    animation: cmpFadeIn 150ms ease-out;
   }
 
   .cmp-card-lift {

@@ -11,9 +11,13 @@ import {
   SendHorizontal,
   Info,
   Lock,
+  Search,
+  RefreshCw,
+  Paperclip,
+  Reply,
 } from 'lucide-react';
 import type { MailMessageRecord, UnitRecord } from '../domain/types.ts';
-import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
+import { apiRequest, downloadAuthenticatedFile, formatFileSize, formatIstanbulDate } from '../lib/api.ts';
 
 interface MailCenterWorkspaceProps {
   units: UnitRecord[];
@@ -31,9 +35,15 @@ export function MailCenterWorkspace({
 }: MailCenterWorkspaceProps) {
   const [messages, setMessages] = useState<MailMessageRecord[]>([]);
   const [hostingerConnected, setHostingerConnected] = useState(false);
+  const [mailConfig, setMailConfig] = useState<{
+    imapConfigured?: boolean;
+    smtpConfigured?: boolean;
+    apiTokenPresent?: boolean;
+  } | null>(null);
   const [activeMailboxLabel, setActiveMailboxLabel] = useState<string | null>(lockedMailboxEmail || null);
   const [activeMailboxModel, setActiveMailboxModel] = useState<string | null>(null);
   const [folder, setFolder] = useState<'all' | 'inbox' | 'drafts' | 'sent'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [showCompose, setShowCompose] = useState(false);
 
@@ -42,8 +52,10 @@ export function MailCenterWorkspace({
   const [toAddress, setToAddress] = useState('');
   const [subject, setSubject] = useState('');
   const [bodyText, setBodyText] = useState('');
+  const [inReplyTo, setInReplyTo] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
 
+  const [syncingImap, setSyncingImap] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +75,14 @@ export function MailCenterWorkspace({
     try {
       const qs = new URLSearchParams({ folder });
       if (lockedUnitId) qs.set('unitId', String(lockedUnitId));
+      if (searchQuery.trim()) qs.set('q', searchQuery.trim());
       const res = await apiRequest<{
         hostingerConnected: boolean;
+        mailConfig?: {
+          imapConfigured?: boolean;
+          smtpConfigured?: boolean;
+          apiTokenPresent?: boolean;
+        };
         unitMailbox?:
           | string
           | { id: number; name: string; officialEmail: string; mailboxModel?: string }
@@ -72,6 +90,7 @@ export function MailCenterWorkspace({
         messages: MailMessageRecord[];
       }>(`/mail/messages?${qs.toString()}`);
       setHostingerConnected(res.hostingerConnected);
+      setMailConfig(res.mailConfig ?? null);
       if (res.unitMailbox) {
         const resolvedEmail =
           typeof res.unitMailbox === 'string'
@@ -100,13 +119,48 @@ export function MailCenterWorkspace({
       setError(err?.message || 'E-postalar yüklenemedi.');
       setMessages([]);
     }
-  }, [folder, lockedUnitId]);
+  }, [folder, lockedUnitId, lockedMailboxEmail, searchQuery]);
 
   useEffect(() => {
     void loadMail();
   }, [loadMail]);
 
   const selected = messages.find((m) => m.id === selectedId) || null;
+
+  async function handleImapSync() {
+    setSyncingImap(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        unconfigured?: boolean;
+        syncedCount?: number;
+        message?: string;
+        error?: string;
+      }>('/mail/sync', {
+        method: 'POST',
+        body: {
+          unitId: lockedUnitId || (unitId ? Number(unitId) : null),
+          mailboxEmail: lockedMailboxEmail || activeMailboxLabel || mailboxEmail,
+        },
+      });
+      if (!res.ok) {
+        setError(
+          res.error ||
+            res.message ||
+            'Hostinger IMAP sunucu bilgileri (.env: MAIL_IMAP_HOST, MAIL_USER, MAIL_PASS) tanımlı olmadığı için canlı kutu eşitlenemedi.',
+        );
+      } else {
+        setNotice(`Hostinger IMAP eşitlemesi tamamlandı (${res.syncedCount ?? 0} yeni ileti alındı).`);
+        await loadMail();
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Sunucudan e-posta eşitlenemedi.');
+    } finally {
+      setSyncingImap(false);
+    }
+  }
 
   async function handleSaveDraft(e: React.FormEvent) {
     e.preventDefault();
@@ -121,12 +175,14 @@ export function MailCenterWorkspace({
           toAddress,
           subject,
           bodyText,
+          inReplyTo: inReplyTo.trim() || undefined,
         },
       });
       setShowCompose(false);
       setToAddress('');
       setSubject('');
       setBodyText('');
+      setInReplyTo('');
       setNotice('Taslak oluşturuldu. Dış gönderim için yönetici onayı bekleniyor.');
       await loadMail();
     } catch (err: any) {
@@ -148,19 +204,34 @@ export function MailCenterWorkspace({
     if (!selected) return;
     setError(null);
     try {
-      await apiRequest(`/mail/messages/${selected.id}`, {
+      const res = await apiRequest<{ ok?: boolean; deliveryMode?: string }>(`/mail/messages/${selected.id}`, {
         method: 'PATCH',
         body: { action },
       });
-      setNotice(
-        action === 'approve'
-          ? 'E-posta insan onayı ile onaylandı. Artık gönderime hazır.'
-          : 'E-posta onaylı gönderim kaydına alındı.',
-      );
+      if (action === 'approve') {
+        setNotice('E-posta insan onayı ile onaylandı. Artık gönderime hazır.');
+      } else if (res.deliveryMode === 'smtp_delivered') {
+        setNotice('E-posta Hostinger SMTP üzerinden alıcıya iletildi.');
+      } else {
+        setNotice(
+          'E-posta onaylı gönderim kaydına alındı (SMTP ayarları tanımlı olmadığından dış sunucuya iletim yapılmadı).',
+        );
+      }
       await loadMail();
     } catch (err: any) {
       setError(err?.message || 'İşlem tamamlanamadı.');
     }
+  }
+
+  function handleReplySelected() {
+    if (!selected) return;
+    setShowCompose(true);
+    setMailboxEmail(lockedMailboxEmail || selected.mailboxEmail);
+    setUnitId(lockedUnitId ? String(lockedUnitId) : selected.unitId ? String(selected.unitId) : '');
+    setToAddress(selected.fromAddress || selected.toAddress);
+    setSubject(selected.subject.startsWith('Re:') ? selected.subject : `Re: ${selected.subject}`);
+    setInReplyTo(selected.messageId || '');
+    setBodyText(`\n\n--- Önceki İleti (${selected.fromAddress}) ---\n${selected.bodyText}`);
   }
 
   async function handleConvertToTask() {
@@ -243,14 +314,28 @@ export function MailCenterWorkspace({
             )}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCompose((v) => !v)}
-          className="px-4 py-2 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Yeni Resmi Taslak</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={syncingImap}
+            onClick={() => void handleImapSync()}
+            className="px-3.5 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-[#161B22] hover:bg-[#F3F3F3] dark:hover:bg-slate-800 text-[#1A1C1C] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[#004AC6] ${syncingImap ? 'animate-spin' : ''}`} />
+            <span>{syncingImap ? 'Eşitleniyor...' : 'Sunucudan Eşitle (IMAP)'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInReplyTo('');
+              setShowCompose((v) => !v);
+            }}
+            className="px-4 py-2 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Yeni Resmi Taslak</span>
+          </button>
+        </div>
       </header>
 
       {/* Honest Hostinger Mail status banner */}
@@ -258,8 +343,8 @@ export function MailCenterWorkspace({
         <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#004AC6] dark:text-blue-400" />
         <p>
           {hostingerConnected
-            ? 'Hostinger kurumsal e-posta (SMTP/IMAP) bağlantısı aktif. Tüm dış gönderimler insan onay kapısından geçer.'
-            : 'Hostinger IMAP/SMTP veya Mail API anahtarı henüz sunucu ortamında tanımlı değil; Kurumsal E-posta Merkezi şu anda birim içi yazışma kaydı, göreve dönüştürme ve onaylı taslak modunda çalışmaktadır (Google Workspace Gmail entegrasyonundan ayrı tutulur).'}
+            ? `Hostinger kurumsal e-posta bağlantısı aktif (${mailConfig?.imapConfigured ? 'IMAP ✓' : 'IMAP —'} · ${mailConfig?.smtpConfigured ? 'SMTP ✓' : 'SMTP —'}). Tüm dış gönderimler insan onay kapısından geçer.`
+            : 'Hostinger IMAP/SMTP sunucu bilgileri (.env) henüz tanımlı değil; Kurumsal E-posta Merkezi şu anda birim içi yazışma kaydı, göreve dönüştürme ve onaylı taslak modunda çalışmaktadır.'}
         </p>
       </div>
 
@@ -348,31 +433,45 @@ export function MailCenterWorkspace({
         </form>
       )}
 
-      {/* Folder Tabs */}
-      <div className="flex flex-wrap gap-2 text-xs">
-        {[
-          { id: 'all', label: 'Tümü', icon: Mail },
-          { id: 'inbox', label: 'Gelen Kutusu', icon: Inbox },
-          { id: 'drafts', label: 'Taslaklar', icon: FileEdit },
-          { id: 'sent', label: 'Gönderilenler', icon: SendHorizontal },
-        ].map((f) => {
-          const Icon = f.icon;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFolder(f.id as any)}
-              className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                folder === f.id
-                  ? 'bg-[#004AC6] text-white border-[#004AC6] font-semibold'
-                  : 'border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-[#161B22] text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{f.label}</span>
-            </button>
-          );
-        })}
+      {/* Folder Tabs + Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'all', label: 'Tümü', icon: Mail },
+            { id: 'inbox', label: 'Gelen Kutusu', icon: Inbox },
+            { id: 'drafts', label: 'Taslaklar', icon: FileEdit },
+            { id: 'sent', label: 'Gönderilenler', icon: SendHorizontal },
+          ].map((f) => {
+            const Icon = f.icon;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFolder(f.id as any)}
+                className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  folder === f.id
+                    ? 'bg-[#004AC6] text-white border-[#004AC6] font-semibold'
+                    : 'border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-[#161B22] text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{f.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            aria-label="E-postalarda ara"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Konu, gönderen veya içerikte ara..."
+            className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-[#161B22] text-xs text-[#1A1C1C] dark:text-white focus:outline-none focus:border-[#004AC6]"
+          />
+        </div>
       </div>
 
       {/* Master-Detail Mail Grid */}
@@ -439,7 +538,44 @@ export function MailCenterWorkspace({
                 {selected.bodyText}
               </div>
 
+              {(selected.attachments ?? []).length > 0 && (
+                <div className="pt-2 space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase text-[#434655] dark:text-slate-400">
+                    Ek Dosyalar ({selected.attachments!.length})
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {selected.attachments!.map((att, idx) => (
+                      <button
+                        key={`${att.filename}-${idx}`}
+                        type="button"
+                        onClick={() =>
+                          void downloadAuthenticatedFile(
+                            `/mail/messages/${selected.id}/attachments/${idx}`,
+                            att.filename || `ek-${idx + 1}`,
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-[#F9F9F9] dark:bg-slate-900 text-xs text-[#1A1C1C] dark:text-slate-200 hover:border-[#004AC6] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Paperclip className="w-3.5 h-3.5 text-[#004AC6]" />
+                        <span>{att.filename}</span>
+                        {att.size ? (
+                          <span className="text-[10px] font-mono text-[#434655]">({formatFileSize(att.size)})</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-2 pt-3 border-t border-[#E8E8E8] dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleReplySelected}
+                  className="px-3 py-1.5 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-xs text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Reply className="w-3.5 h-3.5 text-[#004AC6]" />
+                  <span>Yanıtla</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleConvertToTask()}
@@ -474,7 +610,7 @@ export function MailCenterWorkspace({
                     className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Gönderildi Olarak İşaretle</span>
+                    <span>{hostingerConnected && mailConfig?.smtpConfigured ? 'SMTP ile Gönder' : 'Gönderildi Olarak İşaretle'}</span>
                   </button>
                 )}
               </div>

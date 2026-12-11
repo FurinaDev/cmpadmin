@@ -523,14 +523,14 @@ export function GovernanceWorkspace({
   return (
     <div className="space-y-6 cmp-page-enter">
       <PageHeader
-        eyebrow="YÖNETİŞİM · 4 SEVİYELİ KURUMSAL HİYERARŞİ"
-        title="Birimler, Atamalar ve Yetki Matrisi"
-        subtitle="Koordinatörlük kayıt defteri, tekil koordinatör kısıtı, devredilen birim sorumlusu yetkileri ve denetim kayıtlı kullanıcı yaşam döngüsü."
+        eyebrow="EKİP & YÖNETİM"
+        title="Ekip, Birimler ve Yetki Yönetimi"
+        subtitle="Koordinatörlükler, birim sorumluları, kişi hesapları ve rol yetkileri."
         actions={
           <div className="inline-flex p-1 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xs">
             {[
-              { id: 'units', label: 'Koordinatörlükler', icon: Building2 },
-              { id: 'users', label: `Kullanıcılar (${users.length})`, icon: Users },
+              { id: 'units', label: 'Birimler & Yetkiler', icon: Building2 },
+              { id: 'users', label: `Kişiler & Hesaplar (${users.length})`, icon: Users },
               { id: 'history', label: 'Atama Geçmişi', icon: History },
             ].map((t) => {
               const Icon = t.icon;
@@ -553,45 +553,6 @@ export function GovernanceWorkspace({
           </div>
         }
       />
-
-      {/* Quick KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <SurfaceCard className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
-            <span>Aktif Koordinatörlük</span>
-            <span className="material-symbols-outlined text-[18px] text-[#004AC6]">account_tree</span>
-          </div>
-          <p className="text-2xl font-bold text-[#1A1C1C] dark:text-white mt-1.5 tabular-nums">
-            {activeUnits.length}
-            <span className="text-xs font-normal text-[#434655] dark:text-slate-400 ml-1">/ {units.length}</span>
-          </p>
-        </SurfaceCard>
-        <SurfaceCard className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
-            <span>Aktif Kurumsal Hesap</span>
-            <span className="material-symbols-outlined text-[18px] text-[#2563EB]">groups</span>
-          </div>
-          <p className="text-2xl font-bold text-[#1A1C1C] dark:text-white mt-1.5 tabular-nums">{users.length}</p>
-        </SurfaceCard>
-        <SurfaceCard className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
-            <span>Atanmış Koordinatör</span>
-            <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
-          </div>
-          <p className="text-2xl font-bold text-[#1A1C1C] dark:text-white mt-1.5 tabular-nums">
-            {activeUnits.filter((u) => u.coordinator).length}
-          </p>
-        </SurfaceCard>
-        <SurfaceCard className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#434655] dark:text-slate-400">
-            <span>Atanmış Birim Sorumlusu</span>
-            <span className="material-symbols-outlined text-[18px] text-amber-600">shield_person</span>
-          </div>
-          <p className="text-2xl font-bold text-[#1A1C1C] dark:text-white mt-1.5 tabular-nums">
-            {activeUnits.filter((u) => u.responsible).length}
-          </p>
-        </SurfaceCard>
-      </div>
 
       {feedback && (
         <div

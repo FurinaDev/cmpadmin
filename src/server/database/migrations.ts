@@ -1325,6 +1325,44 @@ const MIGRATIONS: Migration[] = [
       safeAlter(`ALTER TABLE open_call_submissions ADD COLUMN decision_notes TEXT NOT NULL DEFAULT ''`);
     },
   },
+  {
+    version: '007_v280_works_drive_mail_sync',
+    description: 'Add entity_drive_links, Hostinger IMAP/SMTP mail fields, event venue link, and Google Workspace preferences',
+    up: (db) => {
+      const safeAlter = (sql: string) => {
+        try {
+          db.exec(sql);
+        } catch (err: any) {
+          if (!String(err?.message || '').toLowerCase().includes('duplicate column')) {
+            throw err;
+          }
+        }
+      };
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS entity_drive_links (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_type TEXT NOT NULL,
+          entity_id INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/vnd.google-apps.document',
+          drive_file_id TEXT NOT NULL DEFAULT '',
+          drive_url TEXT NOT NULL,
+          added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_drive_links_entity ON entity_drive_links(entity_type, entity_id);
+      `);
+
+      safeAlter(`ALTER TABLE mail_messages ADD COLUMN imap_uid TEXT NOT NULL DEFAULT ''`);
+      safeAlter(`ALTER TABLE mail_messages ADD COLUMN message_id TEXT NOT NULL DEFAULT ''`);
+      safeAlter(`ALTER TABLE mail_messages ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''`);
+      safeAlter(`ALTER TABLE mail_messages ADD COLUMN attachments_json TEXT`);
+
+      safeAlter(`ALTER TABLE resource_reservations ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+      safeAlter(`ALTER TABLE google_workspace_connections ADD COLUMN preferences_json TEXT`);
+    },
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

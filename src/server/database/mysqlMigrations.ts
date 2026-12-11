@@ -1668,6 +1668,31 @@ export const MYSQL_MIGRATIONS: MysqlMigration[] = [
       `ALTER TABLE open_call_submissions ADD COLUMN decision_notes TEXT NULL`,
     ],
   },
+  {
+    version: '007_v280_works_drive_mail_sync',
+    description: 'Add entity_drive_links, Hostinger IMAP/SMTP mail fields, event venue link, and Google Workspace preferences',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS entity_drive_links (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_type VARCHAR(64) NOT NULL,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        title VARCHAR(320) NOT NULL,
+        mime_type VARCHAR(128) NOT NULL DEFAULT 'application/vnd.google-apps.document',
+        drive_file_id VARCHAR(255) NOT NULL DEFAULT '',
+        drive_url VARCHAR(512) NOT NULL,
+        added_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_edl_entity (entity_type, entity_id),
+        CONSTRAINT fk_edl_user FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `ALTER TABLE mail_messages ADD COLUMN imap_uid VARCHAR(128) NOT NULL DEFAULT ''`,
+      `ALTER TABLE mail_messages ADD COLUMN message_id VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE mail_messages ADD COLUMN in_reply_to VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE mail_messages ADD COLUMN attachments_json JSON NULL`,
+      `ALTER TABLE resource_reservations ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE google_workspace_connections ADD COLUMN preferences_json JSON NULL`,
+    ],
+  },
 ];
 
 async function mysqlColumnExists(client: DbClient, tableName: string, columnName: string): Promise<boolean> {

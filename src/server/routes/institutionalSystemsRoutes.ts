@@ -1187,5 +1187,79 @@ export function createInstitutionalSystemsRouter(): Router {
     return res.json({ ok: true, alreadyCheckedIn: false, fullName: att.full_name, checkedInAt: nowSql });
   });
 
+  // ==========================================================================
+  // 8. EMBEDDED VENUE / ROOM BOOKING INSIDE EVENT WORKFLOW
+  // ==========================================================================
+  router.get('/events/:id/venue-booking', requireAuth, async (req: AuthedRequest, res) => {
+    const eventId = Number(req.params.id);
+    const ev = await dbClient.get<any>('SELECT id, title, venue, event_date AS eventDate FROM events WHERE id = ?', [eventId]);
+    if (!ev) return res.status(404).json({ error: 'Etkinlik bulunamadı.' });
+
+    const [venues, bookings] = await Promise.all([
+      dbClient.query<any>(
+        `SELECT id, code, name, category, location, condition_status AS conditionStatus
+         FROM resources
+         WHERE category IN ('hall', 'rehearsal_room')
+         ORDER BY name ASC`,
+      ),
+      dbClient.query<any>(
+        `SELECT rr.id, rr.resource_id AS resourceId, r.name AS resourceName, r.location AS resourceLocation,
+                rr.purpose, rr.start_at AS startAt, rr.end_at AS endAt, rr.status, u.full_name AS reserverName
+         FROM resource_reservations rr
+         JOIN resources r ON r.id = rr.resource_id
+         JOIN users u ON u.id = rr.reserved_by
+         WHERE rr.event_id = ? AND rr.status != 'cancelled'
+         ORDER BY rr.start_at DESC`,
+        [eventId],
+      ),
+    ]);
+
+    return res.json({ venues, bookings });
+  });
+
+  router.post('/events/:id/venue-booking', requireAuth, async (req: AuthedRequest, res) => {
+    const eventId = Number(req.params.id);
+    const ev = await dbClient.get<any>('SELECT id, title, event_date AS eventDate FROM events WHERE id = ?', [eventId]);
+    if (!ev) return res.status(404).json({ error: 'Etkinlik bulunamadı.' });
+
+    const { resourceId, startAt, endAt, purpose } = req.body || {};
+    const numResId = Number(resourceId);
+    if (!numResId || !startAt || !endAt) {
+      return res.status(400).json({ error: 'Salon/oda seçimi, başlangıç ve bitiş saati zorunludur.' });
+    }
+    const resource = await dbClient.get<any>('SELECT * FROM resources WHERE id = ?', [numResId]);
+    if (!resource) return res.status(404).json({ error: 'Mekân/salon kaydı bulunamadı.' });
+    if (resource.condition_status === 'maintenance' || resource.condition_status === 'damaged') {
+      return res.status(409).json({ error: 'Bu salon şu anda bakım veya onarım durumunda.' });
+    }
+
+    const overlap = await dbClient.get<{ id: number }>(
+      `SELECT id FROM resource_reservations
+       WHERE resource_id = ? AND status IN ('reserved', 'checked_out')
+         AND NOT (end_at <= ? OR start_at >= ?)`,
+      [numResId, String(startAt), String(endAt)],
+    );
+    if (overlap) {
+      return res.status(409).json({ error: 'Seçilen zaman aralığında bu salon için başka bir aktif rezervasyon var.' });
+    }
+
+    const ins = await dbClient.run(
+      `INSERT INTO resource_reservations (resource_id, reserved_by, purpose, start_at, end_at, status, return_note, event_id)
+       VALUES (?, ?, ?, ?, ?, 'reserved', '', ?)`,
+      [numResId, req.user!.id, String(purpose || `${ev.title} Mekân Kullanımı`).trim(), String(startAt), String(endAt), eventId],
+    );
+    await dbClient.run('UPDATE events SET venue = ? WHERE id = ?', [
+      resource.location ? `${resource.name} (${resource.location})` : resource.name,
+      eventId,
+    ]);
+    await writeAuditLogAsync(req.user!, 'event.venue.booked', 'event', eventId, {
+      reservationId: ins.lastInsertRowid,
+      resourceId: numResId,
+      startAt,
+      endAt,
+    });
+    return res.status(201).json({ id: Number(ins.lastInsertRowid), resourceName: resource.name });
+  });
+
   return router;
 }

@@ -712,7 +712,7 @@ export function createCalendarDiagramsRouter(): Router {
   // 3. PERSISTENT DRAG & DROP REORDERING (Tasks, Milestones, Documents, Dashboard Layout)
   // ==========================================================================
   router.patch('/tasks/reorder', requireAuth, requireInternalUser, async (req: AuthedRequest, res) => {
-    const items: { id: number; status?: string; sortOrder: number }[] = Array.isArray(req.body?.items)
+    const items: { id?: number; taskId?: number; status?: string; sortOrder?: number }[] = Array.isArray(req.body?.items)
       ? req.body.items
       : [];
     if (items.length === 0) {
@@ -722,7 +722,9 @@ export function createCalendarDiagramsRouter(): Router {
     let updatedCount = 0;
 
     for (const item of items) {
-      const task = await dbClient.get<any>('SELECT * FROM tasks WHERE id = ?', [Number(item.id)]);
+      const targetTaskId = Number(item.taskId ?? item.id);
+      if (!Number.isInteger(targetTaskId) || targetTaskId <= 0) continue;
+      const task = await dbClient.get<any>('SELECT * FROM tasks WHERE id = ?', [targetTaskId]);
       if (!task) continue;
       const allowed = canAccessTask(req.authz!, {
         unitId: task.unit_id ? Number(task.unit_id) : null,
@@ -752,7 +754,12 @@ export function createCalendarDiagramsRouter(): Router {
     if (project.unit_id && !isExecutive(req.authz!.actor) && !canAccessUnitWorkspace(req.authz!, Number(project.unit_id))) {
       return res.status(403).json({ error: 'Bu projenin aşamalarını sıralama yetkiniz yok.' });
     }
-    const orderedIds: number[] = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds.map(Number) : [];
+    const rawIds = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds
+      : Array.isArray(req.body?.milestoneIds)
+        ? req.body.milestoneIds
+        : [];
+    const orderedIds: number[] = rawIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
     for (let idx = 0; idx < orderedIds.length; idx++) {
       await dbClient.run(
         'UPDATE project_milestones SET sort_order = ? WHERE id = ? AND project_id = ?',

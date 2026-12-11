@@ -25,10 +25,14 @@ import {
 } from './authorization.ts';
 import { resolveUnitBlueprint } from './moduleRegistry.ts';
 import {
+  buildGoogleDrivePreviewUrl,
   buildResolutionRefCode,
   buildTaskCode,
   computeUnitWorkloadMetrics,
+  computeWorkProgress,
   isTaskOverdue,
+  mapTaskStatusToPrimaryBucket,
+  parseGoogleDriveFileId,
 } from './tasks.ts';
 import type { GovernanceSnapshot } from './types.ts';
 
@@ -333,6 +337,48 @@ describe('Task Management & Workload Radar Rules', () => {
     // Non-HR Coordinator and regular member are denied all user lifecycle actions
     assert.equal(canManageTargetUser(mkCtx(unitCoord), regularMember, 'edit_profile').allowed, false);
     assert.equal(canManageTargetUser(mkCtx(regularMember), regularMember, 'edit_profile').allowed, false);
+  });
+
+  it('maps statuses to 3 primary Kanban buckets, computes automatic work progress, and parses Google Drive URLs', () => {
+    assert.equal(mapTaskStatusToPrimaryBucket('backlog'), 'todo');
+    assert.equal(mapTaskStatusToPrimaryBucket('planned'), 'todo');
+    assert.equal(mapTaskStatusToPrimaryBucket('waiting'), 'todo');
+    assert.equal(mapTaskStatusToPrimaryBucket('blocked'), 'todo');
+    assert.equal(mapTaskStatusToPrimaryBucket('in_progress'), 'in_progress');
+    assert.equal(mapTaskStatusToPrimaryBucket('under_review'), 'in_progress');
+    assert.equal(mapTaskStatusToPrimaryBucket('completed'), 'completed');
+    assert.equal(mapTaskStatusToPrimaryBucket('cancelled'), 'completed');
+
+    assert.deepEqual(computeWorkProgress({}), { progressPct: 0, completedCount: 0, totalCount: 0 });
+    assert.deepEqual(
+      computeWorkProgress({
+        milestones: [
+          { status: 'completed', progress: 100 },
+          { status: 'in_progress', progress: 40 },
+        ],
+        linkedTasks: [
+          { status: 'completed' },
+          { status: 'in_progress' },
+          { status: 'cancelled' },
+        ],
+      }),
+      { progressPct: 73, completedCount: 2, totalCount: 4 },
+    );
+
+    const fileUrl = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz1234/view?usp=sharing';
+    assert.equal(parseGoogleDriveFileId(fileUrl), '1AbCdEfGhIjKlMnOpQrStUvWxYz1234');
+    assert.equal(
+      buildGoogleDrivePreviewUrl(fileUrl),
+      'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz1234/preview',
+    );
+    assert.equal(
+      buildGoogleDrivePreviewUrl('https://docs.google.com/document/d/9XyZAbCdEfGhIjKlMnOpQr123456/edit'),
+      'https://docs.google.com/document/d/9XyZAbCdEfGhIjKlMnOpQr123456/preview',
+    );
+    assert.equal(
+      buildGoogleDrivePreviewUrl('https://docs.google.com/spreadsheets/d/8AbCdEfGhIjKlMnOpQrStUv12345/edit'),
+      'https://docs.google.com/spreadsheets/d/8AbCdEfGhIjKlMnOpQrStUv12345/preview',
+    );
   });
 });
 

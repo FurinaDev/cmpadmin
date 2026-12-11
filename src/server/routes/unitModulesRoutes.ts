@@ -7,11 +7,17 @@ import {
   isExecutive,
   isUnitCoordinator,
 } from '../../domain/authorization.ts';
-import { buildTaskCode } from '../../domain/tasks.ts';
+import { buildTaskCode, computeWorkProgress } from '../../domain/tasks.ts';
 import { dbClient, writeAuditLogAsync } from '../db.ts';
 import { hashToken, safeJsonParse } from '../security.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
+import {
+  fetchHostingerAttachment,
+  getHostingerMailConfigStatus,
+  sendHostingerMail,
+  syncHostingerInbox,
+} from '../integrations/hostingerMail.ts';
 
 async function getUnitIdBySlugAsync(slug: string): Promise<number | null> {
   const row = await dbClient.get<{ id: number }>('SELECT id FROM units WHERE slug = ?', [slug]);
@@ -325,6 +331,170 @@ export function createUnitModulesRouter(): Router {
       Number(req.params.id),
     ]);
     res.json({ ok: true });
+  });
+
+  // 1-Click Event Prep Task + Checklist Generator
+  router.post('/events/:id/generate-template-tasks', requireAuth, async (req: AuthedRequest, res) => {
+    const eventId = Number(req.params.id);
+    const ev = await dbClient.get<any>('SELECT * FROM events WHERE id = ?', [eventId]);
+    if (!ev) return res.status(404).json({ error: 'Etkinlik bulunamadı.' });
+    const numericUnitId = ev.unit_id ? Number(ev.unit_id) : await getUnitIdBySlugAsync('etkinlik-yonetimi');
+    const createCheck = canCreateTaskInUnit(req.authz!, numericUnitId);
+    if (!createCheck.allowed && !isExecutive(req.user!)) {
+      return res.status(403).json({ error: createCheck.reason });
+    }
+
+    const templateSpecs = [
+      {
+        title: `${ev.title} — Mekân, Sahne & Teknik Rider Hazırlığı`,
+        priority: 'high',
+        checklists: [
+          'Mekân rezervasyonunu ve teknik sorumluyu kesinleştir',
+          'Ses / ışık / sahne planı kontrol listesini tamamla',
+          'Erişilebilirlik (basamaksız giriş, tekerlekli sandalye alanı) teyidi',
+        ],
+      },
+      {
+        title: `${ev.title} — Duyuru, Bilet / QR Kayıt & Program Notu`,
+        priority: 'normal',
+        checklists: [
+          'Etkinlik afişi ve kısa metni paylaş',
+          'QR check-in katılımcı listesini aç',
+          'Büyük punto / erişilebilir program notunu hazırla',
+        ],
+      },
+      {
+        title: `${ev.title} — Prova Akışı ve Gün İçi Koordinasyon`,
+        priority: 'normal',
+        checklists: [
+          'Soundcheck ve kapı açılış saatlerini teyit et',
+          'Görevli ekip dağılımını yayınla',
+        ],
+      },
+    ];
+
+    const createdTasks: { id: number; code: string; title: string }[] = [];
+    await dbClient.transaction(async (tx) => {
+      const maxRow = await tx.get<{ m: number }>('SELECT COALESCE(MAX(id), 0) AS m FROM tasks');
+      let seq = Number(maxRow?.m || 0) + 1;
+      for (const spec of templateSpecs) {
+        const code = buildTaskCode(seq++);
+        const ins = await tx.run(
+          `INSERT INTO tasks (code, title, description, status, priority, unit_id, event_name, creator_id, assignee_id, due_date, labels_json, is_cross_unit)
+           VALUES (?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, '[]', 0)`,
+          [
+            code,
+            spec.title,
+            `Etkinlik şablonundan otomatik oluşturuldu (${ev.event_date})`,
+            spec.priority,
+            numericUnitId,
+            ev.title,
+            req.user!.id,
+            req.user!.id,
+            String(ev.event_date || '').slice(0, 10) || null,
+          ],
+        );
+        const taskId = Number(ins.lastInsertRowid);
+        for (let idx = 0; idx < spec.checklists.length; idx++) {
+          await tx.run(
+            'INSERT INTO task_checklists (task_id, title, is_done, sort_order) VALUES (?, ?, 0, ?)',
+            [taskId, spec.checklists[idx], idx + 1],
+          );
+        }
+        createdTasks.push({ id: taskId, code, title: spec.title });
+      }
+    });
+
+    await writeAuditLogAsync(req.user!, 'event.template_tasks.generated', 'event', eventId, {
+      count: createdTasks.length,
+    });
+    return res.status(201).json({ ok: true, createdTasks });
+  });
+
+  // Consolidated Works Overview (Projects, Events, Funding, Open Calls, Productions with auto-calculated progress %)
+  router.get('/works', requireAuth, async (req: AuthedRequest, res) => {
+    const authz = req.authz!;
+    const [allTasks, rawProjects, rawMilestones, rawEvents, rawFunding, rawOpenCalls, rawProductions, driveLinks] =
+      await Promise.all([
+        dbClient.query<any>('SELECT id, status, project_name AS projectName, event_name AS eventName, unit_id AS unitId FROM tasks'),
+        dbClient.query<any>(
+          `SELECT p.id, p.code, p.title, p.summary, p.unit_id AS unitId, u.name AS unitName,
+                  p.status, p.funder_name AS funderName, p.grant_program AS grantProgram,
+                  p.start_date AS startDate, p.end_date AS endDate, p.created_at AS createdAt
+           FROM projects p LEFT JOIN units u ON u.id = p.unit_id ORDER BY p.created_at DESC`,
+        ),
+        dbClient.query<any>('SELECT id, project_id AS projectId, title, progress, status FROM project_milestones ORDER BY sort_order ASC, id ASC'),
+        dbClient.query<any>(
+          `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId, u.name AS unitName,
+                  e.event_date AS eventDate, e.venue, e.capacity, e.registered_count AS registeredCount,
+                  e.technical_rider AS technicalRider, e.accessibility_summary AS accessibilitySummary
+           FROM events e LEFT JOIN units u ON u.id = e.unit_id ORDER BY e.event_date ASC`,
+        ),
+        dbClient.query<any>(
+          `SELECT id, title, funder_name AS funderName, program_category AS programCategory,
+                  official_url AS officialUrl, deadline_date AS deadlineDate,
+                  eligibility_status AS eligibilityStatus, application_status AS applicationStatus,
+                  currency, budget_max AS budgetMax
+           FROM funding_opportunities ORDER BY deadline_date IS NULL, deadline_date ASC, id DESC`,
+        ),
+        dbClient.query<any>(
+          `SELECT id, unit_id AS unitId, title, category, deadline, status, submission_count AS submissionCount, summary
+           FROM artistic_open_calls ORDER BY id DESC`,
+        ),
+        dbClient.query<any>(
+          `SELECT id, title, season_tag AS seasonTag, stage_index AS stageIndex, stage_key AS stageKey,
+                  lead_unit_id AS leadUnitId, target_concert_date AS targetConcertDate,
+                  accessibility_verified AS accessibilityVerified, notes
+           FROM production_lifecycle_items ORDER BY id DESC`,
+        ),
+        dbClient.query<any>('SELECT id, entity_type AS entityType, entity_id AS entityId, title, drive_url AS driveUrl FROM entity_drive_links'),
+      ]);
+
+    const visibleProjects = rawProjects
+      .filter((p) => isExecutive(req.user!) || !p.unitId || req.user!.globalRole === 'member' || canAccessUnitWorkspace(authz, Number(p.unitId)))
+      .map((p) => {
+        const ms = rawMilestones.filter((m) => Number(m.projectId) === Number(p.id));
+        const keyTitle = String(p.title || '').split(':')[0].toLowerCase();
+        const linkedTasks = allTasks.filter(
+          (t) => t.projectName && (String(t.projectName).toLowerCase().includes(keyTitle) || String(t.projectName).toLowerCase() === String(p.code).toLowerCase()),
+        );
+        const calc = computeWorkProgress({ milestones: ms, linkedTasks });
+        return {
+          ...p,
+          id: Number(p.id),
+          progressPct: calc.progressPct,
+          completedCount: calc.completedCount,
+          totalCount: calc.totalCount,
+          milestones: ms,
+          driveLinkCount: driveLinks.filter((d) => d.entityType === 'project' && Number(d.entityId) === Number(p.id)).length,
+        };
+      });
+
+    const enrichedEvents = rawEvents.map((e) => {
+      const keyTitle = String(e.title || '').toLowerCase();
+      const linkedTasks = allTasks.filter((t) => t.eventName && String(t.eventName).toLowerCase().includes(keyTitle));
+      const calc = computeWorkProgress({ linkedTasks });
+      return {
+        ...e,
+        id: Number(e.id),
+        progressPct: calc.progressPct,
+        completedCount: calc.completedCount,
+        totalCount: calc.totalCount,
+        driveLinkCount: driveLinks.filter((d) => d.entityType === 'event' && Number(d.entityId) === Number(e.id)).length,
+      };
+    });
+
+    return res.json({
+      projects: visibleProjects,
+      events: enrichedEvents,
+      funding: rawFunding.map((f) => ({ ...f, id: Number(f.id) })),
+      openCalls: rawOpenCalls.map((o) => ({ ...o, id: Number(o.id) })),
+      productions: rawProductions.map((p) => ({
+        ...p,
+        id: Number(p.id),
+        progressPct: Math.min(100, Math.round((Number(p.stageIndex || 1) / 8) * 100)),
+      })),
+    });
   });
 
   // ============================================================================
@@ -849,12 +1019,13 @@ export function createUnitModulesRouter(): Router {
   });
 
   // ============================================================================
-  // MAIL CENTER (Unit-scoped mailboxes + approval-gated external send)
+  // MAIL CENTER (Unit-scoped mailboxes + Hostinger IMAP/SMTP + approval gate)
   // ============================================================================
   router.get('/mail/messages', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
     const unitFilter = req.query.unitId ? Number(req.query.unitId) : null;
     const folderFilter = req.query.folder ? String(req.query.folder) : null;
+    const searchQ = req.query.q ? String(req.query.q).trim().toLowerCase() : '';
 
     if (unitFilter && !canAccessUnitMailbox(authz, unitFilter)) {
       return res.status(403).json({ error: 'Bu koordinatörlüğün kurumsal e-posta kutusuna erişim yetkiniz bulunmamaktadır.' });
@@ -867,18 +1038,34 @@ export function createUnitModulesRouter(): Router {
               m.assigned_to AS assignedTo, au.full_name AS assignedName,
               m.internal_notes AS internalNotes, m.linked_task_id AS linkedTaskId,
               m.approval_status AS approvalStatus, apu.full_name AS approvedByName,
+              m.imap_uid AS imapUid, m.message_id AS messageId, m.in_reply_to AS inReplyTo,
+              m.attachments_json AS attachmentsJson,
               m.created_at AS createdAt
        FROM mail_messages m
        LEFT JOIN users au ON au.id = m.assigned_to
        LEFT JOIN users apu ON apu.id = m.approved_by
-       ORDER BY m.created_at DESC`,
+       ORDER BY m.created_at DESC, m.id DESC`,
     );
 
     const visible = rows
       .filter((m) => canAccessUnitMailbox(authz, m.unitId !== null ? Number(m.unitId) : null))
       .filter((m) => (unitFilter ? Number(m.unitId) === unitFilter : true))
       .filter((m) => (folderFilter && folderFilter !== 'all' ? m.folder === folderFilter : true))
-      .map((m) => ({ ...m, labels: safeJsonParse<string[]>(m.labelsJson, []) }));
+      .filter((m) => {
+        if (!searchQ) return true;
+        return (
+          String(m.subject || '').toLowerCase().includes(searchQ) ||
+          String(m.fromAddress || '').toLowerCase().includes(searchQ) ||
+          String(m.toAddress || '').toLowerCase().includes(searchQ) ||
+          String(m.bodyText || '').toLowerCase().includes(searchQ)
+        );
+      })
+      .map((m) => ({
+        ...m,
+        id: Number(m.id),
+        labels: safeJsonParse<string[]>(m.labelsJson, []),
+        attachments: safeJsonParse<any[]>(m.attachmentsJson, []),
+      }));
 
     const unitMailbox = unitFilter
       ? await dbClient.get<{ id: number; name: string; officialEmail: string; mailboxModel: string }>(
@@ -887,19 +1074,69 @@ export function createUnitModulesRouter(): Router {
         )
       : null;
 
-    const hostingerConnected = Boolean(
-      process.env.HOSTINGER_MAIL_API_TOKEN || (process.env.MAIL_IMAP_HOST && process.env.MAIL_SMTP_HOST),
-    );
+    const mailConfig = getHostingerMailConfigStatus();
+    const hostingerConnected = mailConfig.imapConfigured || mailConfig.smtpConfigured || mailConfig.apiTokenPresent;
 
     res.json({
       hostingerConnected,
+      mailConfig,
       unitMailbox,
       messages: visible,
     });
   });
 
+  router.post('/mail/sync', requireAuth, async (req: AuthedRequest, res) => {
+    const requestedUnitId = req.body?.unitId ? Number(req.body.unitId) : null;
+    if (requestedUnitId && !canAccessUnitMailbox(req.authz!, requestedUnitId)) {
+      return res.status(403).json({ error: 'Bu posta kutusunu eşitleme yetkiniz bulunmamaktadır.' });
+    }
+    let mailboxEmail = String(req.body?.mailboxEmail || '').trim();
+    if (!mailboxEmail && requestedUnitId) {
+      const unitRow = await dbClient.get<{ official_email: string }>('SELECT official_email FROM units WHERE id = ?', [
+        requestedUnitId,
+      ]);
+      mailboxEmail = unitRow?.official_email || '';
+    }
+    const result = await syncHostingerInbox({
+      actor: req.user!,
+      unitId: requestedUnitId,
+      mailboxEmail: mailboxEmail || 'sekreterya@cagdasmuzik.com',
+      limit: Number(req.body?.limit || 25),
+    });
+    if (!result.ok) {
+      return res.status(result.unconfigured ? 200 : 502).json(result);
+    }
+    return res.json(result);
+  });
+
+  router.get('/mail/messages/:id/attachments/:idx', requireAuth, async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const idx = Number(req.params.idx);
+    const mail = await dbClient.get<any>('SELECT * FROM mail_messages WHERE id = ?', [id]);
+    if (!mail) return res.status(404).json({ error: 'E-posta kaydı bulunamadı.' });
+    if (!canAccessUnitMailbox(req.authz!, mail.unit_id !== null ? Number(mail.unit_id) : null)) {
+      return res.status(403).json({ error: 'Bu e-posta ekine erişim yetkiniz yok.' });
+    }
+    const attachments = safeJsonParse<any[]>(mail.attachments_json, []);
+    const target = attachments[idx];
+    if (!target || !mail.imap_uid) {
+      return res.status(404).json({ error: 'Ek dosya bulunamadı veya IMAP UID eksik.' });
+    }
+    const dl = await fetchHostingerAttachment({
+      mailboxEmail: mail.mailbox_email,
+      imapUid: String(mail.imap_uid),
+      partId: String(target.partId || idx + 1),
+    });
+    if (!dl.ok || !dl.buffer) {
+      return res.status(dl.unconfigured ? 400 : 502).json({ error: dl.error || 'Ek indirilemedi.' });
+    }
+    res.setHeader('Content-Type', dl.contentType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(dl.filename || target.filename || 'ek')}"`);
+    return res.send(dl.buffer);
+  });
+
   router.post('/mail/messages', requireAuth, async (req: AuthedRequest, res) => {
-    const { mailboxEmail, unitId, direction, toAddress, fromAddress, subject, bodyText, labels, internalNotes } = req.body ?? {};
+    const { mailboxEmail, unitId, direction, toAddress, fromAddress, subject, bodyText, labels, internalNotes, inReplyTo } = req.body ?? {};
     if (!subject || !toAddress) return res.status(400).json({ error: 'Alıcı ve konu zorunludur.' });
 
     const numericUnitId = unitId ? Number(unitId) : null;
@@ -912,8 +1149,8 @@ export function createUnitModulesRouter(): Router {
     const approvalStatus = dir === 'draft' ? 'pending_approval' : 'not_required';
 
     const ins = await dbClient.run(
-      `INSERT INTO mail_messages (mailbox_email, unit_id, direction, folder, from_address, to_address, subject, body_text, labels_json, assigned_to, internal_notes, approval_status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO mail_messages (mailbox_email, unit_id, direction, folder, from_address, to_address, subject, body_text, labels_json, assigned_to, internal_notes, approval_status, in_reply_to, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         String(mailboxEmail || 'sekreterya@cagdasmuzik.com').trim(),
         numericUnitId,
@@ -927,6 +1164,7 @@ export function createUnitModulesRouter(): Router {
         req.user!.id,
         String(internalNotes || '').trim(),
         approvalStatus,
+        String(inReplyTo || '').trim(),
         req.user!.id,
       ],
     );
@@ -938,8 +1176,11 @@ export function createUnitModulesRouter(): Router {
 
   router.patch('/mail/messages/:id', requireAuth, async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = await dbClient.get<{ id: number; unitId: number | null; approvalStatus: string }>(
-      'SELECT id, unit_id AS unitId, approval_status AS approvalStatus FROM mail_messages WHERE id = ?',
+    const existing = await dbClient.get<any>(
+      `SELECT id, mailbox_email AS mailboxEmail, from_address AS fromAddress, to_address AS toAddress,
+              subject, body_text AS bodyText, in_reply_to AS inReplyTo,
+              unit_id AS unitId, approval_status AS approvalStatus
+       FROM mail_messages WHERE id = ?`,
       [id],
     );
     if (!existing) return res.status(404).json({ error: 'E-posta kaydı bulunamadı.' });
@@ -968,9 +1209,34 @@ export function createUnitModulesRouter(): Router {
       if (existing.approvalStatus !== 'approved') {
         return res.status(400).json({ error: 'İnsan onayı tamamlanmadan e-posta gönderilemez.' });
       }
-      await dbClient.run("UPDATE mail_messages SET approval_status = 'sent', direction = 'outbound', folder = 'sent' WHERE id = ?", [id]);
-      await writeAuditLogAsync(req.user!, 'mail_marked_sent', 'mail_message', id);
-      return res.json({ ok: true, approvalStatus: 'sent' });
+      const smtpResult = await sendHostingerMail({
+        mailboxEmail: existing.mailboxEmail,
+        fromAddress: existing.fromAddress,
+        toAddress: existing.toAddress,
+        subject: existing.subject,
+        bodyText: existing.bodyText,
+        inReplyTo: existing.inReplyTo || undefined,
+      });
+
+      if (!smtpResult.ok && !smtpResult.unconfigured) {
+        return res.status(502).json({ error: smtpResult.error || 'SMTP gönderimi başarısız oldu.' });
+      }
+
+      const deliveryMode = smtpResult.ok ? 'smtp_delivered' : 'recorded_without_smtp';
+      await dbClient.run(
+        "UPDATE mail_messages SET approval_status = 'sent', direction = 'outbound', folder = 'sent', message_id = COALESCE(NULLIF(?, ''), message_id) WHERE id = ?",
+        [smtpResult.messageId || '', id],
+      );
+      await writeAuditLogAsync(req.user!, 'mail_marked_sent', 'mail_message', id, {
+        deliveryMode,
+        messageId: smtpResult.messageId || undefined,
+      });
+      return res.json({
+        ok: true,
+        approvalStatus: 'sent',
+        deliveryMode,
+        messageId: smtpResult.messageId || null,
+      });
     }
 
     await dbClient.run(

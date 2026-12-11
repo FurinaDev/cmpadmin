@@ -1390,6 +1390,191 @@ describe('ÇMP Core HTTP Security, Isolation & Governance Integration Tests', ()
       body: { reason: 'Entegrasyon testi temizliği' },
     });
   });
+
+  it('supports v2.8.0 works consolidation, template tasks, venue conflict 409, Drive link RBAC, reorder keys, and honest sync status', async () => {
+    // 1. Create a Sanat task and test PATCH /api/tasks/reorder with taskId key
+    const taskRes = await httpJson('/api/tasks', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        title: 'v2.8.0 Sahne Akustik Kontrolü',
+        unitId: sanatUnitId,
+        priority: 'normal',
+        status: 'planned',
+      },
+    });
+    assert.equal(taskRes.status, 201);
+    const createdTaskId = Number(taskRes.json.id);
+
+    const reorderTaskRes = await httpJson('/api/tasks/reorder', {
+      method: 'PATCH',
+      token: gadToken,
+      body: { items: [{ taskId: createdTaskId, status: 'in_progress', sortOrder: 10 }] },
+    });
+    assert.equal(reorderTaskRes.status, 200);
+
+    // 2. Drive links RBAC + URL validation + previewUrl generation
+    const badDriveUrl = await httpJson('/api/drive-links', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        entityType: 'task',
+        entityId: createdTaskId,
+        title: 'Geçersiz Bağlantı',
+        driveUrl: 'http://evil.local/secret.pdf',
+      },
+    });
+    assert.equal(badDriveUrl.status, 400);
+
+    const deniedDrivePost = await httpJson('/api/drive-links', {
+      method: 'POST',
+      token: commsMemberToken,
+      body: {
+        entityType: 'task',
+        entityId: createdTaskId,
+        title: 'Yetkisiz Bağlantı',
+        driveUrl: 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz999/edit',
+      },
+    });
+    assert.equal(deniedDrivePost.status, 403);
+
+    const okDrivePost = await httpJson('/api/drive-links', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        entityType: 'task',
+        entityId: createdTaskId,
+        title: 'Sahne Planı Dokümanı',
+        driveUrl: 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz999/edit',
+      },
+    });
+    assert.equal(okDrivePost.status, 201);
+    assert.equal(
+      okDrivePost.json.previewUrl,
+      'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz999/preview',
+    );
+    const driveLinkId = Number(okDrivePost.json.id);
+
+    const deniedDriveList = await httpJson(
+      `/api/drive-links?entityType=task&entityId=${createdTaskId}`,
+      { token: commsMemberToken },
+    );
+    assert.equal(deniedDriveList.status, 403);
+
+    const okDriveList = await httpJson(
+      `/api/drive-links?entityType=task&entityId=${createdTaskId}`,
+      { token: gadToken },
+    );
+    assert.equal(okDriveList.status, 200);
+    assert.ok((okDriveList.json.links as any[]).some((l) => Number(l.id) === driveLinkId));
+
+    const deniedDriveDel = await httpJson(`/api/drive-links/${driveLinkId}`, {
+      method: 'DELETE',
+      token: commsMemberToken,
+    });
+    assert.equal(deniedDriveDel.status, 403);
+
+    const okDriveDel = await httpJson(`/api/drive-links/${driveLinkId}`, {
+      method: 'DELETE',
+      token: gadToken,
+    });
+    assert.equal(okDriveDel.status, 200);
+
+    // 3. Create project + milestone and verify PATCH /api/projects/:id/milestones/reorder with milestoneIds key
+    const projRes = await httpJson('/api/projects', {
+      method: 'POST',
+      token: gadToken,
+      body: { title: 'v2.8.0 Çağdaş Repertuvar Projesi', unitId: sanatUnitId },
+    });
+    assert.equal(projRes.status, 201);
+    const projId = Number(projRes.json.id);
+
+    const m1 = await httpJson(`/api/projects/${projId}/milestones`, {
+      method: 'POST',
+      token: gadToken,
+      body: { title: 'Aşama 1: Repertuvar', progress: 100, status: 'completed' },
+    });
+    assert.equal(m1.status, 201);
+    const m2 = await httpJson(`/api/projects/${projId}/milestones`, {
+      method: 'POST',
+      token: gadToken,
+      body: { title: 'Aşama 2: Prova', progress: 0, status: 'planned' },
+    });
+    assert.equal(m2.status, 201);
+
+    const reorderMs = await httpJson(`/api/projects/${projId}/milestones/reorder`, {
+      method: 'PATCH',
+      token: gadToken,
+      body: { milestoneIds: [m2.json.id, m1.json.id] },
+    });
+    assert.equal(reorderMs.status, 200);
+
+    // 4. Create event -> generate template tasks -> book venue + conflict 409 -> verify GET /api/works
+    const evRes = await httpJson('/api/events', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        title: 'v2.8.0 Oda Müziği Konseri',
+        eventDate: '2027-08-15',
+        venue: 'Büyük Salon',
+        unitId: sanatUnitId,
+      },
+    });
+    assert.equal(evRes.status, 201);
+    const evId = Number(evRes.json.id);
+
+    const tplRes = await httpJson(`/api/events/${evId}/generate-template-tasks`, {
+      method: 'POST',
+      token: gadToken,
+    });
+    assert.equal(tplRes.status, 201);
+    assert.ok(Array.isArray(tplRes.json.createdTasks) && tplRes.json.createdTasks.length === 3);
+
+    const roomRes = await httpJson('/api/resources', {
+      method: 'POST',
+      token: gadToken,
+      body: { name: 'Büyük Oda Müziği Salonu', category: 'hall', location: 'Kat 2' },
+    });
+    assert.equal(roomRes.status, 201);
+    const roomId = Number(roomRes.json.id);
+
+    const vb1 = await httpJson(`/api/events/${evId}/venue-booking`, {
+      method: 'POST',
+      token: gadToken,
+      body: { resourceId: roomId, startAt: '2027-08-15T18:00', endAt: '2027-08-15T22:00' },
+    });
+    assert.equal(vb1.status, 201);
+
+    const vbConflict = await httpJson(`/api/events/${evId}/venue-booking`, {
+      method: 'POST',
+      token: gadToken,
+      body: { resourceId: roomId, startAt: '2027-08-15T19:00', endAt: '2027-08-15T21:00' },
+    });
+    assert.equal(vbConflict.status, 409);
+
+    const worksRes = await httpJson('/api/works', { token: gadToken });
+    assert.equal(worksRes.status, 200);
+    assert.ok(Array.isArray(worksRes.json.projects));
+    assert.ok(Array.isArray(worksRes.json.events));
+    const foundProj = (worksRes.json.projects as any[]).find((p) => Number(p.id) === projId);
+    assert.ok(foundProj);
+    assert.equal(foundProj.progressPct, 50);
+
+    // 5. Honest unconfigured responses for IMAP sync & Google Calendar sync when env secrets absent
+    const mailSyncRes = await httpJson('/api/mail/sync', { method: 'POST', token: gadToken, body: {} });
+    assert.equal(mailSyncRes.status, 200);
+    assert.equal(mailSyncRes.json.ok, false);
+    assert.equal(mailSyncRes.json.unconfigured, true);
+
+    const gcalSyncRes = await httpJson('/api/google-workspace/calendar/sync', {
+      method: 'POST',
+      token: gadToken,
+      body: {},
+    });
+    assert.equal(gcalSyncRes.status, 400);
+    assert.equal(gcalSyncRes.json.ok, false);
+    assert.equal(gcalSyncRes.json.unconfigured, true);
+  });
 });
 
 

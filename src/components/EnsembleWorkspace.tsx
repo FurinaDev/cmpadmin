@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   apiRequest,
   downloadAuthenticatedFile,
@@ -7,12 +8,15 @@ import {
   readFileAsBase64,
 } from '../lib/api.ts';
 import {
+  TASK_PRIORITY_LABELS,
   BRAILLE_STATUS_LABELS,
   SCORE_APPROVAL_LABELS,
   type BrailleStatus,
   type ScoreApprovalStatus,
+  type TaskRecord,
   type UserSummary,
 } from '../domain/types.ts';
+import { DriveAttachmentsBlock } from './DriveAttachmentsBlock.tsx';
 import {
   EmptyState,
   ErrorState,
@@ -68,7 +72,10 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedProdId, setSelectedProdId] = useState<number | null>(null);
+  const [activeTab, setActiveTab] = useState<'scores' | 'rehearsals' | 'tasks' | 'announcements'>('scores');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'full_score' | 'part' | 'program_note' | 'audio_ref'>('all');
+  const [musicianTasks, setMusicianTasks] = useState<TaskRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<any[]>([]);
 
   const [showUpload, setShowUpload] = useState(false);
   const [showRoster, setShowRoster] = useState(false);
@@ -105,8 +112,15 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<any>('/ensemble/workspace');
+      const [res, tasksRes, annRes] = await Promise.all([
+        apiRequest<any>('/ensemble/workspace'),
+        apiRequest<{ tasks?: TaskRecord[] } | TaskRecord[]>('/tasks').catch(() => ({ tasks: [] })),
+        apiRequest<{ announcements?: any[] }>('/announcements').catch(() => ({ announcements: [] })),
+      ]);
       setData(res);
+      const tList = Array.isArray(tasksRes) ? tasksRes : tasksRes?.tasks ?? [];
+      setMusicianTasks(tList.filter((t) => t.status !== 'cancelled'));
+      setAnnouncements(annRes?.announcements ?? []);
       if (res.productions?.length > 0 && !selectedProdId) {
         setSelectedProdId(res.productions[0].id);
       }
@@ -124,6 +138,28 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
   useEffect(() => {
     void loadWorkspace();
   }, []);
+
+  async function handleToggleMusicianTask(task: TaskRecord) {
+    const nextStatus = task.status === 'completed' ? 'in_progress' : 'completed';
+    setMusicianTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
+    try {
+      await apiRequest(`/tasks/${task.id}`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+    } catch {
+      await loadWorkspace();
+    }
+  }
+
+  async function handleAckAnnouncement(id: number) {
+    try {
+      await apiRequest(`/announcements/${id}/acknowledge`, { method: 'POST' });
+      setAnnouncements((prev) => prev.map((a) => (a.id === id ? { ...a, acknowledged: true } : a)));
+    } catch (err: any) {
+      setError(err?.message || 'Duyuru onayı kaydedilemedi.');
+    }
+  }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -173,7 +209,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
       setInstrumentation('');
       setRevisionNotes('');
       setScoreFile(null);
-      setNotice('Nota sürümü kaydedildi ve #ensemble-consensus kanalında bildirildi.');
+      setNotice('Nota sürümü kaydedildi ve çalgı atamasına göre erişime açıldı.');
       await loadWorkspace();
     } catch (err: any) {
       setError(err?.message || 'Nota yüklenemedi.');
@@ -319,7 +355,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
         title={production?.title ?? 'Ensemble Consensus'}
         subtitle={
           production
-            ? `${production.venue || 'Salon belirlenmedi'} · Konser: ${formatIstanbulDate(production.concertDate)} · Sunucu taraflı çalgı partisi ve prodüksiyon izolasyonu aktif`
+            ? `${production.venue || 'Salon belirlenmedi'} · Konser: ${formatIstanbulDate(production.concertDate)}`
             : 'Çağdaş oda müziği topluluğu prodüksiyonları, partitür sürümleri, Braille nota erişimi ve prova takvimi.'
         }
         actions={
@@ -340,29 +376,55 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
         }
       />
 
-      {/* Production Selector Bar (when multiple productions exist) */}
-      {productions.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {productions.map((p: any) => {
-            const active = production?.id === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedProdId(p.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all cmp-interactive cursor-pointer flex items-center gap-2 ${
-                  active
-                    ? 'bg-[#004AC6] text-white border-[#004AC6] shadow-xs'
-                    : 'bg-white dark:bg-[#161B22] border-[#E8E8E8] dark:border-slate-800 text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="material-symbols-outlined text-[16px]">music_note</span>
-                <span>{p.title}</span>
-              </button>
-            );
-          })}
+      {/* Focused Sub-Navigation Tabs + Production Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap p-1 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22]">
+          {(
+            [
+              { id: 'scores', label: `Eserler & Partisyonlar (${prodScores.length})` },
+              { id: 'rehearsals', label: `Provalar & Katılım (${prodRehearsals.length})` },
+              { id: 'tasks', label: `Görevlerim (${musicianTasks.filter((t) => t.status !== 'completed').length})` },
+              { id: 'announcements', label: `Duyurular (${announcements.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-[#004AC6] text-white'
+                  : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
-      )}
+
+        {productions.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {productions.map((p: any) => {
+              const active = production?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setSelectedProdId(p.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all cmp-interactive cursor-pointer flex items-center gap-2 ${
+                    active
+                      ? 'bg-[#1A1C1C] dark:bg-white text-white dark:text-[#1A1C1C] border-[#1A1C1C]'
+                      : 'bg-white dark:bg-[#161B22] border-[#E8E8E8] dark:border-slate-800 text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">music_note</span>
+                  <span>{p.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {error && <ErrorState message={error} onRetry={() => void loadWorkspace()} />}
       {notice && (
@@ -462,7 +524,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
         <SurfaceCard className="cmp-enter space-y-4">
           <SectionHeader
             title="Yeni Dijital Nota / Parti Sürümü Yükle"
-            subtitle="Parti bazlı erişim kapsamı sunucu tarafında zorlanır; yeni sürüm #ensemble-consensus kanalına bildirilir."
+            subtitle="Parti bazlı erişim kapsamı atanmış icracılara göre otomatik uygulanır."
             action={
               <button
                 type="button"
@@ -738,6 +800,8 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
         </SurfaceCard>
       )}
 
+      {activeTab === 'scores' && (
+        <>
       {/* Digital Score Library */}
       <SurfaceCard padded={false} className="overflow-hidden">
         <div className="p-5 border-b border-[#E8E8E8] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -749,7 +813,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
               <span>Dijital Nota ve Repertuvar Kütüphanesi</span>
             </h2>
             <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">
-              Gerçek dosya yükleme/indirme, sürüm takibi ve sunucu taraflı çalgı partisi izolasyonu
+              Dosya yükleme/indirme, sürüm takibi ve çalgı partisi bazlı erişim kontrolü
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -906,7 +970,20 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
         </div>
       </SurfaceCard>
 
-      {/* Rehearsals & Availability Poll */}
+      {production && (
+        <SurfaceCard>
+          <DriveAttachmentsBlock
+            entityType="production"
+            entityId={production.id}
+            title="Prodüksiyon Drive Dosyaları & Sahne Notları"
+            compact
+          />
+        </SurfaceCard>
+      )}
+        </>
+      )}
+
+      {activeTab === 'rehearsals' && (
       <SurfaceCard className="space-y-4">
         <SectionHeader
           title="Provalar ve Katılım Müsaitlik Anketi"
@@ -1025,16 +1102,110 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
           </div>
         )}
       </SurfaceCard>
+      )}
+
+      {activeTab === 'tasks' && (
+        <SurfaceCard className="space-y-3">
+          <SectionHeader
+            title="Görevlerim"
+            subtitle="Üzerinize atanan veya erişiminizdeki hazırlık ve prodüksiyon görevleri"
+          />
+          {musicianTasks.length === 0 ? (
+            <EmptyState
+              icon="task_alt"
+              title="Aktif görev bulunmuyor"
+              description="Size atanan prova veya sahne hazırlık görevleri burada listelenir."
+            />
+          ) : (
+            <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
+              {musicianTasks.map((t) => {
+                const done = t.status === 'completed';
+                return (
+                  <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={done}
+                        aria-label={`"${t.title}" tamamlandı işaretle`}
+                        onClick={() => void handleToggleMusicianTask(t)}
+                        className={`mt-0.5 h-5 w-5 rounded-full border-2 flex items-center justify-center shrink-0 cursor-pointer ${
+                          done
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 hover:border-[#004AC6]'
+                        }`}
+                      >
+                        {done && <span className="material-symbols-outlined text-[13px]">check</span>}
+                      </button>
+                      <div className="min-w-0">
+                        <p className={`text-sm font-medium ${done ? 'line-through text-slate-400' : 'text-[#1A1C1C] dark:text-white'}`}>
+                          {t.title}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#434655] dark:text-slate-400 mt-0.5">
+                          {t.code} · {TASK_PRIORITY_LABELS[t.priority]} {t.dueDate ? `· ${formatIstanbulDate(t.dueDate)}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SurfaceCard>
+      )}
+
+      {activeTab === 'announcements' && (
+        <SurfaceCard className="space-y-3">
+          <SectionHeader
+            title="Duyurular"
+            subtitle="Sanatsal yönetim ve koordinatörlük duyuruları"
+          />
+          {announcements.length === 0 ? (
+            <EmptyState
+              icon="campaign"
+              title="Duyuru bulunmuyor"
+              description="Kurum içi ve topluluk duyuruları burada yayımlanır."
+            />
+          ) : (
+            <div className="space-y-3">
+              {announcements.map((a) => (
+                <div
+                  key={a.id}
+                  className="p-4 rounded-xl border border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9]/70 dark:bg-slate-900/50 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#1A1C1C] dark:text-white">{a.title}</h3>
+                    <span className="font-mono text-[11px] text-[#434655] dark:text-slate-400">
+                      {formatIstanbulDate(a.publishedAt)}
+                    </span>
+                  </div>
+                  <p className="text-[#434655] dark:text-slate-300 whitespace-pre-wrap leading-relaxed">{a.body}</p>
+                  {a.requiresAcknowledgement && !a.acknowledged && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAckAnnouncement(a.id)}
+                      className="px-3 py-1.5 rounded-lg bg-[#004AC6] text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      Okudum / Onaylıyorum
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SurfaceCard>
+      )}
 
       {/* Score Measure Annotations Drawer */}
-      {activeScoreForNotes && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs"
-          onClick={() => setActiveScoreForNotes(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Nota ölçü notları"
-        >
+      {activeScoreForNotes &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] flex justify-end bg-slate-950/50 backdrop-blur-xs"
+            onClick={() => setActiveScoreForNotes(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Nota ölçü notları"
+          >
           <div
             className="w-full max-w-md bg-white dark:bg-[#161B22] h-full overflow-y-auto border-l border-[#E8E8E8] dark:border-slate-800 p-6 flex flex-col justify-between shadow-2xl cmp-modal-enter"
             onClick={(e) => e.stopPropagation()}
@@ -1108,8 +1279,9 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
               </PrimaryButton>
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

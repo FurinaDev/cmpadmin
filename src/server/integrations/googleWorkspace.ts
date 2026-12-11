@@ -31,12 +31,29 @@ export function getGoogleWorkspaceEnvStatus(): GoogleWorkspaceEnvStatus {
   };
 }
 
+export interface GoogleWorkspacePreferences {
+  calendarSync: boolean;
+  meetLinks: boolean;
+  drivePicker: boolean;
+  docsMinutes: boolean;
+  gmailOptional: boolean;
+}
+
+export const DEFAULT_GOOGLE_PREFERENCES: GoogleWorkspacePreferences = {
+  calendarSync: true,
+  meetLinks: true,
+  drivePicker: true,
+  docsMinutes: true,
+  gmailOptional: false,
+};
+
 export async function getUserGoogleConnection(userId: number) {
   const row = await dbClient.get<any>(
     `SELECT * FROM google_workspace_connections WHERE user_id = ? AND scope_type = 'user' ORDER BY id DESC LIMIT 1`,
     [userId],
   );
   if (!row) return null;
+  const parsedPrefs = safeJsonParse<Partial<GoogleWorkspacePreferences>>(row.preferences_json, {});
   return {
     id: Number(row.id),
     userId: Number(row.user_id),
@@ -47,6 +64,7 @@ export async function getUserGoogleConnection(userId: number) {
     hasRefreshToken: Boolean(row.encrypted_refresh_token),
     tokenExpiresAt: row.token_expires_at || null,
     scopes: safeJsonParse<string[]>(row.scopes_json, []),
+    preferences: { ...DEFAULT_GOOGLE_PREFERENCES, ...parsedPrefs },
     isConnected: Boolean(row.is_connected && row.encrypted_access_token),
     updatedAt: row.updated_at,
   };
@@ -156,31 +174,35 @@ export async function createGoogleCalendarEventWithMeet(params: {
   userId: number;
   title: string;
   description?: string;
+  location?: string;
   startIso: string;
   endIso: string;
   recurrenceRule?: string;
   attendeeEmails?: string[];
   createMeet?: boolean;
+  existingGoogleEventId?: string;
 }): Promise<{ ok: boolean; googleEventId?: string; googleMeetUrl?: string; htmlLink?: string; error?: string; unconfigured?: boolean }> {
   const creds = await getValidAccessToken(params.userId);
+  const isUpdate = Boolean(params.existingGoogleEventId);
   if (!creds) {
     await logGoogleSync({
       userId: params.userId,
       serviceName: params.createMeet ? 'meet' : 'calendar',
-      actionType: 'create_event',
+      actionType: isUpdate ? 'update_event' : 'create_event',
       status: 'unconfigured',
       message: 'Google Workspace OAuth bağlantısı henüz etkinleştirilmediği için etkinlik yalnızca ÇMP Core üzerinde saklandı.',
     });
     return {
       ok: false,
       unconfigured: true,
-      error: 'Google Workspace hesabınız henüz bağlı değil. Ayarlar > Google Workspace bölümünden OAuth bağlantısını tamamlayın.',
+      error: 'Google Workspace hesabınız henüz bağlı değil. Ayarlar > Entegrasyonlar bölümünden OAuth yapılandırması gerekir.',
     };
   }
 
   const body: Record<string, any> = {
     summary: params.title,
     description: params.description || '',
+    location: params.location || '',
     start: { dateTime: params.startIso, timeZone: 'Europe/Istanbul' },
     end: { dateTime: params.endIso, timeZone: 'Europe/Istanbul' },
   };
@@ -190,7 +212,7 @@ export async function createGoogleCalendarEventWithMeet(params: {
   if (params.attendeeEmails && params.attendeeEmails.length > 0) {
     body.attendees = params.attendeeEmails.filter(Boolean).map((email) => ({ email }));
   }
-  if (params.createMeet) {
+  if (params.createMeet && !isUpdate) {
     body.conferenceData = {
       createRequest: {
         requestId: `cmp-${crypto.randomBytes(6).toString('hex')}`,
@@ -201,9 +223,13 @@ export async function createGoogleCalendarEventWithMeet(params: {
 
   try {
     const calId = encodeURIComponent(creds.calendarId || 'primary');
-    const url = `https://www.googleapis.com/calendar/v3/calendars/${calId}/events${params.createMeet ? '?conferenceDataVersion=1' : ''}`;
+    const eventPath = isUpdate
+      ? `/${encodeURIComponent(params.existingGoogleEventId!)}`
+      : '';
+    const querySuffix = params.createMeet && !isUpdate ? '?conferenceDataVersion=1' : '';
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${calId}/events${eventPath}${querySuffix}`;
     const resp = await fetch(url, {
-      method: 'POST',
+      method: isUpdate ? 'PATCH' : 'POST',
       headers: {
         Authorization: `Bearer ${creds.token}`,
         'Content-Type': 'application/json',
@@ -216,7 +242,7 @@ export async function createGoogleCalendarEventWithMeet(params: {
       await logGoogleSync({
         userId: params.userId,
         serviceName: params.createMeet ? 'meet' : 'calendar',
-        actionType: 'create_event',
+        actionType: isUpdate ? 'update_event' : 'create_event',
         status: 'failed',
         message: msg,
       });
@@ -229,14 +255,14 @@ export async function createGoogleCalendarEventWithMeet(params: {
     await logGoogleSync({
       userId: params.userId,
       serviceName: params.createMeet ? 'meet' : 'calendar',
-      actionType: 'create_event',
-      externalId: data.id || '',
+      actionType: isUpdate ? 'update_event' : 'create_event',
+      externalId: data.id || params.existingGoogleEventId || '',
       status: 'success',
       message: `"${params.title}" Google Takvim ile senkronize edildi.`,
     });
     return {
       ok: true,
-      googleEventId: data.id || '',
+      googleEventId: data.id || params.existingGoogleEventId || '',
       googleMeetUrl: meetUrl,
       htmlLink: data.htmlLink || '',
     };
@@ -245,11 +271,64 @@ export async function createGoogleCalendarEventWithMeet(params: {
     await logGoogleSync({
       userId: params.userId,
       serviceName: 'calendar',
-      actionType: 'create_event',
+      actionType: isUpdate ? 'update_event' : 'create_event',
       status: 'failed',
       message: msg,
     });
     return { ok: false, error: msg };
+  }
+}
+
+export async function listGoogleDriveFiles(params: {
+  userId: number;
+  q?: string;
+}): Promise<{
+  ok: boolean;
+  unconfigured?: boolean;
+  error?: string;
+  files: { id: string; name: string; mimeType: string; webViewLink: string; modifiedTime?: string }[];
+}> {
+  const creds = await getValidAccessToken(params.userId);
+  if (!creds) {
+    return {
+      ok: false,
+      unconfigured: true,
+      error: 'Google Drive listesi için Google Workspace OAuth bağlantısı gereklidir.',
+      files: [],
+    };
+  }
+
+  try {
+    const qParts = ['trashed = false'];
+    if (creds.driveFolderId) {
+      qParts.push(`'${creds.driveFolderId.replace(/'/g, '')}' in parents`);
+    }
+    if (params.q && params.q.trim()) {
+      qParts.push(`name contains '${params.q.trim().replace(/'/g, '')}'`);
+    }
+    const qs = new URLSearchParams({
+      q: qParts.join(' and '),
+      pageSize: '25',
+      fields: 'files(id,name,mimeType,webViewLink,modifiedTime)',
+      orderBy: 'modifiedTime desc',
+    });
+    const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${creds.token}` },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        error: data?.error?.message || `Google Drive API hatası (HTTP ${resp.status})`,
+        files: [],
+      };
+    }
+    return {
+      ok: true,
+      files: Array.isArray(data.files) ? data.files : [],
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Google Drive bağlantısı kurulamadı.', files: [] };
   }
 }
 

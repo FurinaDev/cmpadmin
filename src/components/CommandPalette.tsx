@@ -26,13 +26,12 @@ const TYPE_META: Record<SearchResultItem['type'], { label: string; icon: string 
 };
 
 const QUICK_JUMPS = [
-  { label: 'Kurumsal İlerleme Zaman Çizelgesi', path: '/timeline', icon: 'timeline' },
-  { label: 'Görevler & İş Akışı', path: '/tasks', icon: 'task_alt' },
-  { label: 'Kurumsal Takvim', path: '/calendar', icon: 'calendar_month' },
-  { label: 'Üye Dizini & Profil', path: '/members', icon: 'groups' },
-  { label: 'Bilgi Bankası & Rehberler', path: '/knowledge', icon: 'menu_book' },
-  { label: 'Otomasyon Merkezi', path: '/automation', icon: 'bolt' },
-  { label: 'Ayarlar & Sistem Kontrolü', path: '/settings', icon: 'tune' },
+  { label: 'Ana Sayfa', path: '/dashboard', icon: 'dashboard' },
+  { label: 'İşler (Görevler & Çalışmalar)', path: '/tasks', icon: 'task_alt' },
+  { label: 'Takvim', path: '/calendar', icon: 'calendar_month' },
+  { label: 'Ekip', path: '/governance', icon: 'groups' },
+  { label: 'E-posta', path: '/mail', icon: 'mail' },
+  { label: 'Ayarlar & Yönetim', path: '/settings', icon: 'tune' },
 ];
 
 export function CommandPalette({ open, onClose, onNavigatePath }: CommandPaletteProps) {

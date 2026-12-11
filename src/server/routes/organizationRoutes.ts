@@ -520,6 +520,59 @@ export function createOrganizationRouter(): Router {
                   ? 'unit_responsible'
                   : 'unit_member';
 
+    const todayTasks = openTasks
+      .filter(
+        (t) =>
+          (t.dueDate && String(t.dueDate).slice(0, 10) <= todayIstanbul) ||
+          Number(t.assigneeId) === user.id ||
+          t.priority === 'critical' ||
+          t.priority === 'high',
+      )
+      .slice(0, 10);
+
+    const upcomingDates: {
+      id: string;
+      kind: 'calendar' | 'task' | 'production';
+      title: string;
+      date: string;
+      subtitle: string;
+      path: string;
+    }[] = [
+      ...upcomingEvents.map((ev) => ({
+        id: `cal-${ev.id}`,
+        kind: 'calendar' as const,
+        title: ev.title,
+        date: ev.startAt,
+        subtitle: ev.location || 'Takvim Etkinliği',
+        path: '/calendar',
+      })),
+      ...openTasks
+        .filter((t) => Boolean(t.dueDate))
+        .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
+        .slice(0, 5)
+        .map((t) => ({
+          id: `task-${t.id}`,
+          kind: 'task' as const,
+          title: `${t.code} · ${t.title}`,
+          date: String(t.dueDate),
+          subtitle: t.unitName ? `${t.unitName} · Görev Teslimi` : 'Görev Teslimi',
+          path: '/tasks',
+        })),
+      ...visibleProductions
+        .filter((p) => Boolean(p.concertDate))
+        .slice(0, 3)
+        .map((p) => ({
+          id: `prod-${p.id}`,
+          kind: 'production' as const,
+          title: p.title,
+          date: p.concertDate,
+          subtitle: p.venue || 'Ensemble Prodüksiyonu',
+          path: '/ensemble',
+        })),
+    ]
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .slice(0, 8);
+
     res.json({
       todayIstanbul,
       persona,
@@ -551,7 +604,9 @@ export function createOrganizationRouter(): Router {
       unifiedActivityFeed: unifiedActivityFeed.slice(0, 10),
       unitCapacityBreakdown,
       workloadRadar,
-      myTasks: myTasks.slice(0, 8),
+      todayTasks,
+      upcomingDates,
+      myTasks: myTasks.slice(0, 10),
       overdueList: overdueTasks.slice(0, 6),
       pendingApprovals,
       openExecutiveRequests,

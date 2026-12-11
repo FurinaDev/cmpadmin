@@ -53,15 +53,20 @@ function prefetchLoader(loader?: () => Promise<unknown>) {
 
 function prefetchSection(section: AppSection) {
   switch (section) {
-    case 'tasks': prefetchLoader(loadTasksWorkspace); break;
+    case 'tasks':
+    case 'projects':
+    case 'events':
+    case 'funding':
+    case 'open_calls':
+    case 'production_lifecycle':
+      prefetchLoader(loadTasksWorkspace);
+      break;
     case 'timeline': prefetchLoader(loadTimelineWorkspace); break;
     case 'governance': prefetchLoader(loadGovernanceWorkspace); break;
     case 'secretariat': prefetchLoader(loadSecretariatWorkspace); break;
     case 'ensemble': prefetchLoader(loadEnsembleWorkspace); break;
     case 'unit': prefetchLoader(loadUnitWorkspaceView); break;
     case 'connect': prefetchLoader(loadConnectWorkspace); break;
-    case 'projects':
-    case 'events':
     case 'surveys': prefetchLoader(loadProjectsEventsSurveysWorkspace); break;
     case 'mail': prefetchLoader(loadMailCenterWorkspace); break;
     case 'members':
@@ -74,7 +79,6 @@ function prefetchSection(section: AppSection) {
     case 'settings': prefetchLoader(loadSettingsControlWorkspace); break;
     case 'calendar': prefetchLoader(loadCalendarWorkspace); break;
     case 'diagrams': prefetchLoader(loadDiagramsWorkspace); break;
-    case 'funding': prefetchLoader(loadFundingOpportunitiesWorkspace); break;
     case 'artist_portal': prefetchLoader(loadArtistPortalWorkspace); break;
     case 'accessibility': prefetchLoader(loadAccessibilityCenterWorkspace); break;
     case 'knowledge_graph': prefetchLoader(loadKnowledgeGraphWorkspace); break;
@@ -85,8 +89,6 @@ function prefetchSection(section: AppSection) {
     case 'audit': prefetchLoader(loadSharedModulesWorkspace); break;
     case 'contracts':
     case 'budget':
-    case 'open_calls':
-    case 'production_lifecycle':
     case 'media_archive':
     case 'volunteers':
     case 'strategy':
@@ -119,9 +121,6 @@ const SettingsControlWorkspace = lazy(() =>
 );
 const CalendarWorkspace = lazy(() => loadCalendarWorkspace().then((m) => ({ default: m.CalendarWorkspace })));
 const DiagramsWorkspace = lazy(() => loadDiagramsWorkspace().then((m) => ({ default: m.DiagramsWorkspace })));
-const FundingOpportunitiesWorkspace = lazy(() =>
-  loadFundingOpportunitiesWorkspace().then((m) => ({ default: m.FundingOpportunitiesWorkspace })),
-);
 const ArtistPortalWorkspace = lazy(() =>
   loadArtistPortalWorkspace().then((m) => ({ default: m.ArtistPortalWorkspace })),
 );
@@ -137,6 +136,8 @@ const EnterpriseModulesWorkspace = lazy(() =>
 const TimelineWorkspace = lazy(() =>
   loadTimelineWorkspace().then((m) => ({ default: m.TimelineWorkspace })),
 );
+
+void loadFundingOpportunitiesWorkspace;
 
 class WorkspaceErrorBoundary extends Component<
   { resetKey: string; onGoDashboard: () => void; children: ReactNode },
@@ -219,14 +220,21 @@ interface AuthContextState {
 const ENTERPRISE_SECTIONS = new Set<AppSection>([
   'contracts',
   'budget',
-  'open_calls',
-  'production_lifecycle',
   'media_archive',
   'volunteers',
   'strategy',
   'risks',
   'helpdesk',
   'templates',
+]);
+
+const WORKS_SECTIONS = new Set<AppSection>([
+  'works',
+  'projects',
+  'events',
+  'funding',
+  'open_calls',
+  'production_lifecycle',
 ]);
 
 function WorkspaceSkeleton() {
@@ -275,7 +283,6 @@ export default function App() {
   const [units, setUnits] = useState<UnitWithAccess[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
-  const [favorites, setFavorites] = useState<{ id: number; entityType: string; entityId: number; title: string; path: string }[]>([]);
 
   const [route, setRoute] = useState<ParsedRoute>(() =>
     typeof window !== 'undefined'
@@ -296,15 +303,15 @@ export default function App() {
 
   const [openSidebarGroups, setOpenSidebarGroups] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') {
-      return { 'Ana Menü': true, 'Diğer Araçlar': false, units: true, favorites: true };
+      return { units: true };
     }
     try {
-      const saved = window.localStorage.getItem('cmp_sidebar_groups_v27');
+      const saved = window.localStorage.getItem('cmp_sidebar_groups_v28');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore storage errors
     }
-    return { 'Ana Menü': true, 'Diğer Araçlar': false, units: true, favorites: true };
+    return { units: true };
   });
 
   // Forced password update modal state when mustResetPassword === true
@@ -334,7 +341,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('cmp_sidebar_groups_v27', JSON.stringify(openSidebarGroups));
+      window.localStorage.setItem('cmp_sidebar_groups_v28', JSON.stringify(openSidebarGroups));
     } catch {
       // ignore
     }
@@ -465,19 +472,16 @@ export default function App() {
       setUnits([]);
       setUsers([]);
       setNotifications([]);
-      setFavorites([]);
       return;
     }
-    const [uRes, usrRes, notifRes, favRes] = await Promise.all([
+    const [uRes, usrRes, notifRes] = await Promise.all([
       apiRequest<{ units: UnitWithAccess[] } | UnitWithAccess[]>('/units').catch(() => ({ units: [] })),
       apiRequest<{ users: UserSummary[] } | UserSummary[]>('/users').catch(() => ({ users: [] })),
       apiRequest<{ notifications: any[] } | any[]>('/notifications').catch(() => ({ notifications: [] })),
-      apiRequest<{ favorites: any[] }>('/favorites').catch(() => ({ favorites: [] })),
     ]);
     setUnits(Array.isArray(uRes) ? uRes : uRes.units ?? []);
     setUsers(Array.isArray(usrRes) ? usrRes : usrRes.users ?? []);
     setNotifications(Array.isArray(notifRes) ? notifRes : notifRes.notifications ?? []);
-    setFavorites(Array.isArray(favRes?.favorites) ? favRes.favorites : []);
   }, []);
 
   useEffect(() => {
@@ -672,102 +676,26 @@ export default function App() {
   type NavItem = { id: AppSection; label: string; icon: string };
   const primaryNavItems: NavItem[] = isEnsembleOnly
     ? [
-        { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
         { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
-        { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
+        { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
         { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
-        { id: 'connect', label: 'ÇMP Connect', icon: 'forum' },
       ]
     : isAdvisory
       ? [
-          { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
-          { id: 'timeline', label: 'Kurumsal İlerleme', icon: 'timeline' },
+          { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
           { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
           { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
           { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
         ]
       : [
-          { id: 'overview', label: 'Genel Bakış', icon: 'dashboard' },
-          { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
+          { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
+          { id: 'tasks', label: 'İşler', icon: 'task_alt' },
           { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
-          { id: 'timeline', label: 'Kurumsal İlerleme', icon: 'timeline' },
-          { id: 'connect', label: 'ÇMP Connect', icon: 'forum' },
           ...(isExec || isCoordinator || canManageUsers
-            ? [{ id: 'governance' as AppSection, label: 'Yönetim & Kişiler', icon: 'account_tree' }]
-            : [{ id: 'members' as AppSection, label: 'Üye Dizini', icon: 'groups' }]),
+            ? [{ id: 'governance' as AppSection, label: 'Ekip', icon: 'groups' }]
+            : [{ id: 'members' as AppSection, label: 'Ekip', icon: 'groups' }]),
+          { id: 'mail', label: 'E-posta', icon: 'mail' },
         ];
-
-  const secondaryNavItems: NavItem[] = isEnsembleOnly
-    ? [
-        { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
-        { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
-        { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
-        { id: 'members', label: 'Üye Dizini', icon: 'groups' },
-        { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
-        { id: 'documents', label: 'Belgeler', icon: 'folder_open' },
-        { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
-        { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
-      ]
-    : isAdvisory
-      ? [
-          { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
-          { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
-          { id: 'members', label: 'Üye Dizini', icon: 'groups' },
-          { id: 'documents', label: 'Belgeler', icon: 'folder_open' },
-          { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
-          { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
-        ]
-      : [
-          { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
-          { id: 'mail', label: 'E-posta Merkezi', icon: 'mail' },
-          { id: 'surveys', label: 'Anketler & Müsaitlik', icon: 'poll' },
-          ...(isExec || isCoordinator || canManageUsers
-            ? [{ id: 'members' as AppSection, label: 'Üye Dizini & Profil', icon: 'groups' }]
-            : []),
-          ...(canManageDiagrams
-            ? [{ id: 'diagrams' as AppSection, label: 'Şemalar (Whiteboard)', icon: 'schema' }]
-            : []),
-          ...(isExec || isCoordinator
-            ? [{ id: 'secretariat' as AppSection, label: 'Yürütme Kurulu', icon: 'gavel' }]
-            : []),
-          { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
-          { id: 'production_lifecycle', label: 'Prodüksiyon Süreci', icon: 'movie_edit' },
-          { id: 'artist_portal', label: 'Sanatçı Portalı', icon: 'spatial_audio_off' },
-          { id: 'accessibility', label: 'Erişilebilirlik Merkezi', icon: 'accessibility_new' },
-          { id: 'open_calls', label: 'Açık Çağrılar & Jüri', icon: 'how_to_vote' },
-          { id: 'projects', label: 'Projeler & Hibeler', icon: 'work' },
-          { id: 'funding', label: 'Kaynak & Fon Takibi', icon: 'savings' },
-          { id: 'events', label: 'Etkinlikler & QR', icon: 'event' },
-          { id: 'relations', label: 'İlişkiler (CRM)', icon: 'handshake' },
-          { id: 'volunteers', label: 'Gönüllü Operasyonları', icon: 'volunteer_activism' },
-          { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
-          { id: 'knowledge_graph', label: 'Bilgi Grafiği', icon: 'hub' },
-          { id: 'documents', label: 'Belge Kütüphanesi', icon: 'folder_open' },
-          { id: 'media_archive', label: 'Medya Arşivi', icon: 'perm_media' },
-          { id: 'assets', label: 'Varlık & Telif', icon: 'copyright' },
-          { id: 'resources', label: 'Kaynak & Salon', icon: 'inventory_2' },
-          { id: 'contracts', label: 'Sözleşmeler', icon: 'contract_edit' },
-          { id: 'budget', label: 'Bütçe & Mali Takip', icon: 'account_balance_wallet' },
-          { id: 'strategy', label: 'Stratejik Plan', icon: 'flag' },
-          { id: 'risks', label: 'Risk & Uyum', icon: 'shield' },
-          { id: 'analytics', label: 'Etki & Analitik', icon: 'monitoring' },
-          { id: 'recognition', label: 'Katkı & Takdir', icon: 'workspace_premium' },
-          { id: 'helpdesk', label: 'İç Destek Merkezi', icon: 'support_agent' },
-          ...(isExec || isCoordinator
-            ? [{ id: 'automation' as AppSection, label: 'Otomasyon Merkezi', icon: 'bolt' }]
-            : []),
-          { id: 'intelligence', label: 'CMP Intelligence', icon: 'auto_awesome' },
-          { id: 'templates', label: 'Şablon & Dışa Aktarım', icon: 'dashboard_customize' },
-          ...(isExec || canManageUsers
-            ? [{ id: 'audit' as AppSection, label: 'Denetim Kayıtları', icon: 'verified_user' }]
-            : []),
-          { id: 'settings', label: 'Ayarlar & Sistem', icon: 'tune' },
-        ];
-
-  const institutionalNavGroups: { label: string; items: NavItem[]; alwaysExpanded?: boolean }[] = [
-    { label: 'Ana Menü', items: primaryNavItems, alwaysExpanded: true },
-    { label: 'Diğer Araçlar', items: secondaryNavItems },
-  ];
 
   const renderSidebar = (isMobileDrawer = false) => {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
@@ -884,130 +812,38 @@ export default function App() {
               </nav>
             </div>
           ) : (
-            /* INSTITUTIONAL COLLAPSIBLE ACCORDION SIDEBAR MODE + FAVORITES */
-            <div className="space-y-4">
-              {!collapsed && (
-                <div className="pb-2 border-b border-[#E8E8E8] dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOpenSidebarGroups((prev) => ({ ...prev, favorites: prev.favorites === false ? true : false }))
-                    }
-                    className="w-full px-3 py-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400 hover:text-[#1A1C1C] dark:hover:text-white cursor-pointer"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[14px] text-amber-500">star</span>
-                      <span>Favoriler / Sabitlenenler</span>
-                    </span>
-                    <span className="material-symbols-outlined text-[15px]">
-                      {openSidebarGroups.favorites === false ? 'expand_more' : 'expand_less'}
-                    </span>
-                  </button>
-                  {openSidebarGroups.favorites !== false && (
-                    <div className="mt-1 space-y-0.5">
-                      {favorites.length === 0 ? (
-                        <p className="px-3 py-1.5 text-[11px] text-[#434655]/75 dark:text-slate-500">
-                          Üst çubuktaki yıldızla sık kullandığınız sayfaları sabitleyin.
-                        </p>
-                      ) : (
-                        favorites.map((fav) => (
-                          <div key={fav.id} className="group flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => navigateToPath(fav.path)}
-                              className="flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80 cursor-pointer"
-                            >
-                              <span className="material-symbols-outlined text-[15px] text-amber-500 shrink-0">
-                                push_pin
-                              </span>
-                              <span className="truncate">{fav.title}</span>
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`${fav.title} favorilerden kaldır`}
-                              onClick={async () => {
-                                await apiRequest(`/favorites/${fav.id}`, { method: 'DELETE' }).catch(() => {});
-                                setFavorites((prev) => prev.filter((x) => x.id !== fav.id));
-                              }}
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
-                            >
-                              <span className="material-symbols-outlined text-[14px]">close</span>
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <nav className="space-y-3" aria-label="Ana gezinme">
-                {institutionalNavGroups.map((group) => {
-                  const hasActiveItem = group.items.some((item) => route.section === item.id);
-                  const isOpen =
-                    collapsed ||
-                    Boolean(group.alwaysExpanded) ||
-                    hasActiveItem ||
-                    openSidebarGroups[group.label] === true;
+            /* CLEAN 5-ITEM SIDEBAR MODE */
+            <div className="space-y-5">
+              <nav className="space-y-1" aria-label="Ana gezinme">
+                {primaryNavItems.map((item) => {
+                  const active =
+                    route.section === item.id ||
+                    (item.id === 'tasks' && WORKS_SECTIONS.has(route.section)) ||
+                    (item.id === 'governance' && route.section === 'members');
                   return (
-                    <div key={group.label}>
-                      {!collapsed && (
-                        group.alwaysExpanded ? (
-                          <p className="px-3 py-1 mb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#4A4E5A]/80 dark:text-slate-400">
-                            {group.label}
-                          </p>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenSidebarGroups((prev) => ({
-                                ...prev,
-                                [group.label]: !isOpen,
-                              }))
-                            }
-                            aria-expanded={isOpen}
-                            className="w-full px-3 py-1.5 mb-0.5 rounded-lg flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#4A4E5A]/85 dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/60 hover:text-[#1A1C1C] dark:hover:text-white transition-colors cursor-pointer"
-                          >
-                            <span className="truncate">{group.label}</span>
-                            <span className="material-symbols-outlined text-[15px] shrink-0">
-                              {isOpen ? 'expand_less' : 'expand_more'}
-                            </span>
-                          </button>
-                        )
-                      )}
-                      {isOpen && (
-                        <div className="space-y-0.5 mt-0.5">
-                          {group.items.map((item) => {
-                            const active = route.section === item.id;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onMouseEnter={() => prefetchSection(item.id)}
-                                onFocus={() => prefetchSection(item.id)}
-                                onClick={() => navigateToSection(item.id)}
-                                title={collapsed ? item.label : undefined}
-                                className={`w-full flex items-center ${
-                                  collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
-                                } py-2 rounded-xl text-[13px] font-medium transition-all cmp-interactive cursor-pointer ${
-                                  active
-                                    ? 'bg-[#004AC6] text-white shadow-xs'
-                                    : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                                }`}
-                              >
-                                <span className="material-symbols-outlined text-[19px] shrink-0">{item.icon}</span>
-                                {!collapsed && <span className="truncate">{item.label}</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => prefetchSection(item.id)}
+                      onFocus={() => prefetchSection(item.id)}
+                      onClick={() => navigateToSection(item.id)}
+                      title={collapsed ? item.label : undefined}
+                      className={`w-full flex items-center ${
+                        collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+                      } py-2.5 rounded-xl text-[13px] font-semibold transition-all cmp-interactive cursor-pointer ${
+                        active
+                          ? 'bg-[#004AC6] text-white shadow-xs'
+                          : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[19px] shrink-0">{item.icon}</span>
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </button>
                   );
                 })}
               </nav>
 
-              {accessibleUnits.length > 0 && !collapsed && (
+              {accessibleUnits.length > 0 && !collapsed && !isEnsembleOnly && !isAdvisory && (
                 <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800">
                   <button
                     type="button"
@@ -1064,10 +900,55 @@ export default function App() {
           )}
         </div>
 
-        {/* User Footer — Aligned ProfileCard with RoleBadge */}
-        <div className="p-3 border-t border-[#E8E8E8] dark:border-slate-800 shrink-0 bg-[#F9F9F9]/70 dark:bg-[#0D1117]/60">
+        {/* User Footer — Management & Audit links + ProfileCard */}
+        <div className="p-3 border-t border-[#E8E8E8] dark:border-slate-800 shrink-0 bg-[#F9F9F9]/70 dark:bg-[#0D1117]/60 space-y-2">
+          {!collapsed ? (
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onMouseEnter={() => prefetchSection('settings')}
+                onClick={() => navigateToSection('settings')}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  route.section === 'settings'
+                    ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                    : 'text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[16px]">tune</span>
+                <span className="truncate">Ayarlar & Yönetim</span>
+              </button>
+              {(isExec || canManageUsers) && (
+                <button
+                  type="button"
+                  onMouseEnter={() => prefetchSection('audit')}
+                  onClick={() => navigateToSection('audit')}
+                  className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    route.section === 'audit'
+                      ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                      : 'text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">verified_user</span>
+                  <span className="truncate">Denetim Kayıtları</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                onClick={() => navigateToSection('settings')}
+                title="Ayarlar & Yönetim"
+                aria-label="Ayarlar & Yönetim"
+                className="p-1.5 rounded-lg text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">tune</span>
+              </button>
+            </div>
+          )}
+
           {collapsed ? (
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-2 pt-1 border-t border-[#E8E8E8] dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => navigateToPath(`/members/${user.id}`)}
@@ -1192,45 +1073,6 @@ export default function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={async () => {
-                const currentPath =
-                  typeof window !== 'undefined' ? window.location.pathname || '/dashboard' : '/dashboard';
-                const existing = favorites.find((f) => f.path === currentPath);
-                if (existing) {
-                  await apiRequest(`/favorites/${existing.id}`, { method: 'DELETE' }).catch(() => {});
-                  setFavorites((prev) => prev.filter((x) => x.id !== existing.id));
-                } else {
-                  const res = await apiRequest<{ favorite?: any }>('/favorites', {
-                    method: 'POST',
-                    body: {
-                      entityType: 'page',
-                      entityId: 0,
-                      title: activeBreadcrumb,
-                      path: currentPath,
-                    },
-                  }).catch(() => null);
-                  if (res?.favorite) {
-                    setFavorites((prev) => [res.favorite, ...prev.filter((x) => x.id !== res.favorite.id)]);
-                  }
-                }
-              }}
-              className="h-9 w-9 rounded-xl border border-[#E8E8E8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-              aria-label="Bu sayfayı favorilere ekle veya kaldır"
-              title="Bu sayfayı favorilere sabitle"
-            >
-              <span
-                className={`material-symbols-outlined text-[19px] ${
-                  favorites.some((f) => f.path === (typeof window !== 'undefined' ? window.location.pathname : ''))
-                    ? 'text-amber-500'
-                    : ''
-                }`}
-              >
-                star
-              </span>
-            </button>
-
             <div ref={notifContainerRef} className="relative">
               <button
                 type="button"
@@ -1334,8 +1176,9 @@ export default function App() {
                 <OverviewDashboard
                   user={user}
                   dashboardPersona={authContext.dashboardPersona}
+                  units={units}
                   onNavigatePath={navigateToPath}
-                  onQuickCreateTask={handleQuickCreateTask}
+                  onTasksChanged={() => void refreshCoreData(false)}
                 />
               )}
 
@@ -1357,7 +1200,7 @@ export default function App() {
                 <ConnectWorkspace currentUser={user} users={users} units={units} />
               )}
 
-              {route.section === 'tasks' && (
+              {(route.section === 'tasks' || WORKS_SECTIONS.has(route.section)) && (
                 <TasksWorkspace
                   currentUser={user}
                   units={units}
@@ -1365,6 +1208,20 @@ export default function App() {
                   initialUnitFilter={taskUnitPreset}
                   initialOpenTaskId={openTaskId}
                   triggerNewModal={newTaskSignal}
+                  initialMainTab={WORKS_SECTIONS.has(route.section) ? 'works' : 'tasks'}
+                  initialWorksSubTab={
+                    route.section === 'projects'
+                      ? 'projects'
+                      : route.section === 'events'
+                        ? 'events'
+                        : route.section === 'funding'
+                          ? 'funding'
+                          : route.section === 'open_calls'
+                            ? 'open_calls'
+                            : route.section === 'production_lifecycle'
+                              ? 'productions'
+                              : 'all'
+                  }
                   onTasksChanged={() => void refreshCoreData(false)}
                   onNavigatePath={navigateToPath}
                 />
@@ -1396,10 +1253,6 @@ export default function App() {
                   </div>
                 ))}
 
-              {route.section === 'funding' && (
-                <FundingOpportunitiesWorkspace units={units} isExecutive={isExec} />
-              )}
-
               {route.section === 'artist_portal' && <ArtistPortalWorkspace />}
 
               {route.section === 'accessibility' && <AccessibilityCenterWorkspace />}
@@ -1412,8 +1265,8 @@ export default function App() {
                 <EnterpriseModulesWorkspace section={route.section as EnterpriseSection} users={users} />
               )}
 
-              {(route.section === 'projects' || route.section === 'events' || route.section === 'surveys') && (
-                <ProjectsEventsSurveysWorkspace mode={route.section} units={units} />
+              {route.section === 'surveys' && (
+                <ProjectsEventsSurveysWorkspace mode="surveys" units={units} />
               )}
 
               {route.section === 'mail' && <MailCenterWorkspace units={units} />}

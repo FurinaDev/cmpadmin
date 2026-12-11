@@ -591,6 +591,10 @@ export interface MailMessageRecord {
   linkedTaskId: number | null;
   approvalStatus: 'not_required' | 'pending_approval' | 'approved' | 'sent';
   approvedByName: string | null;
+  imapUid?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  attachments?: { filename: string; contentType: string; size?: number; partId?: string }[];
   createdAt: string;
 }
 

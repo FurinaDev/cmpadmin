@@ -25,6 +25,9 @@ interface MailCenterWorkspaceProps {
   lockedUnitId?: number;
   lockedUnitName?: string;
   lockedMailboxEmail?: string;
+  initialComposeTo?: string | null;
+  initialComposeSubject?: string | null;
+  onConsumeComposePreset?: () => void;
 }
 
 export function MailCenterWorkspace({
@@ -32,6 +35,9 @@ export function MailCenterWorkspace({
   lockedUnitId,
   lockedUnitName,
   lockedMailboxEmail,
+  initialComposeTo,
+  initialComposeSubject,
+  onConsumeComposePreset,
 }: MailCenterWorkspaceProps) {
   const [messages, setMessages] = useState<MailMessageRecord[]>([]);
   const [hostingerConnected, setHostingerConnected] = useState(false);
@@ -69,6 +75,15 @@ export function MailCenterWorkspace({
       setActiveMailboxLabel(lockedMailboxEmail);
     }
   }, [lockedUnitId, lockedMailboxEmail]);
+
+  useEffect(() => {
+    if (initialComposeTo) {
+      setToAddress(initialComposeTo);
+      if (initialComposeSubject) setSubject(initialComposeSubject);
+      setShowCompose(true);
+      onConsumeComposePreset?.();
+    }
+  }, [initialComposeTo, initialComposeSubject, onConsumeComposePreset]);
 
   const loadMail = useCallback(async () => {
     setError(null);

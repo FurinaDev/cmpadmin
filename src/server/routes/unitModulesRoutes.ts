@@ -51,7 +51,7 @@ export function createUnitModulesRouter(): Router {
 
     const projects = await Promise.all(
       visibleRows.map(async (p) => {
-        const [milestones, openTaskRow] = await Promise.all([
+        const [milestones, updates, openTaskRow] = await Promise.all([
           dbClient.query(
             `SELECT id, project_id AS projectId, title, owner_name AS ownerName,
                     start_date AS startDate, due_date AS dueDate, progress, status
@@ -60,12 +60,22 @@ export function createUnitModulesRouter(): Router {
              ORDER BY sort_order ASC, id ASC`,
             [Number(p.id)],
           ),
+          dbClient.query(
+            `SELECT pu.id, pu.project_id AS projectId, pu.entry_type AS entryType,
+                    pu.content, pu.entry_date AS entryDate, pu.author_id AS authorId,
+                    COALESCE(u.full_name, 'Kurumsal Kullanıcı') AS authorName, pu.created_at AS createdAt
+             FROM project_updates pu
+             LEFT JOIN users u ON u.id = pu.author_id
+             WHERE pu.project_id = ?
+             ORDER BY pu.entry_date DESC, pu.id DESC`,
+            [Number(p.id)],
+          ),
           dbClient.get<{ c: number }>(
             "SELECT COUNT(*) AS c FROM tasks WHERE project_name LIKE ? AND status NOT IN ('completed', 'cancelled')",
             [`%${String(p.title || '').split(':')[0]}%`],
           ),
         ]);
-        return { ...p, milestones, openTaskCount: Number(openTaskRow?.c || 0) };
+        return { ...p, milestones, updates, openTaskCount: Number(openTaskRow?.c || 0) };
       }),
     );
 
@@ -168,20 +178,112 @@ export function createUnitModulesRouter(): Router {
   });
 
   router.patch('/projects/:id/milestones/:mid', requireAuth, async (req: AuthedRequest, res) => {
+    const projectId = Number(req.params.id);
     const mid = Number(req.params.mid);
-    const { progress, status } = req.body ?? {};
+    const existing = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    if (!isExecutive(req.user!) && existing.unitId && !canAccessUnitWorkspace(req.authz!, Number(existing.unitId))) {
+      return res.status(403).json({ error: 'Bu projede değişiklik yetkiniz yok.' });
+    }
+    const { progress, status, title, dueDate } = req.body ?? {};
+    const validStatuses = ['planned', 'in_progress', 'completed', 'delayed'];
+    const safeStatus = status && validStatuses.includes(status) ? status : null;
     await dbClient.run(
       `UPDATE project_milestones
        SET progress = COALESCE(?, progress),
-           status = COALESCE(?, status)
+           status = COALESCE(?, status),
+           title = COALESCE(?, title),
+           due_date = COALESCE(?, due_date)
        WHERE id = ? AND project_id = ?`,
       [
         progress !== undefined ? Math.min(100, Math.max(0, Number(progress))) : null,
-        status || null,
+        safeStatus,
+        title !== undefined ? String(title).trim() : null,
+        dueDate !== undefined ? String(dueDate).trim() : null,
         mid,
-        Number(req.params.id),
+        projectId,
       ],
     );
+    res.json({ ok: true });
+  });
+
+  router.delete('/projects/:id/milestones/:mid', requireAuth, async (req: AuthedRequest, res) => {
+    const projectId = Number(req.params.id);
+    const mid = Number(req.params.mid);
+    const existing = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    if (!isExecutive(req.user!) && existing.unitId && !canAccessUnitWorkspace(req.authz!, Number(existing.unitId))) {
+      return res.status(403).json({ error: 'Bu projede silme yetkiniz yok.' });
+    }
+    await dbClient.run('DELETE FROM project_milestones WHERE id = ? AND project_id = ?', [mid, projectId]);
+    res.json({ ok: true });
+  });
+
+  router.get('/projects/:id/updates', requireAuth, async (req: AuthedRequest, res) => {
+    const projectId = Number(req.params.id);
+    const existing = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    const updates = await dbClient.query(
+      `SELECT pu.id, pu.project_id AS projectId, pu.entry_type AS entryType,
+              pu.content, pu.entry_date AS entryDate, pu.author_id AS authorId,
+              COALESCE(u.full_name, 'Kurumsal Kullanıcı') AS authorName, pu.created_at AS createdAt
+       FROM project_updates pu
+       LEFT JOIN users u ON u.id = pu.author_id
+       WHERE pu.project_id = ?
+       ORDER BY pu.entry_date DESC, pu.id DESC`,
+      [projectId],
+    );
+    res.json({ updates });
+  });
+
+  router.post('/projects/:id/updates', requireAuth, async (req: AuthedRequest, res) => {
+    const projectId = Number(req.params.id);
+    const existing = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    if (!isExecutive(req.user!) && existing.unitId && !canAccessUnitWorkspace(req.authz!, Number(existing.unitId))) {
+      return res.status(403).json({ error: 'Bu projeye güncelleme ekleme yetkiniz yok.' });
+    }
+    const { content, entryType, entryDate } = req.body ?? {};
+    const cleanContent = String(content || '').trim();
+    if (cleanContent.length < 2) {
+      return res.status(400).json({ error: 'Güncelleme veya karar metni zorunludur.' });
+    }
+    const safeType = ['progress', 'decision', 'addition', 'risk'].includes(entryType) ? entryType : 'progress';
+    const cleanDate = String(entryDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const ins = await dbClient.run(
+      `INSERT INTO project_updates (project_id, entry_type, content, entry_date, author_id)
+       VALUES (?, ?, ?, ?, ?)`,
+      [projectId, safeType, cleanContent, cleanDate, req.user!.id],
+    );
+    const updateId = Number(ins.lastInsertRowid);
+    await writeAuditLogAsync(req.user!, 'project_update_added', 'project', projectId, { updateId, entryType: safeType });
+    res.status(201).json({ id: updateId });
+  });
+
+  router.delete('/projects/:id/updates/:uid', requireAuth, async (req: AuthedRequest, res) => {
+    const projectId = Number(req.params.id);
+    const uid = Number(req.params.uid);
+    const existing = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    if (!isExecutive(req.user!) && existing.unitId && !canAccessUnitWorkspace(req.authz!, Number(existing.unitId))) {
+      return res.status(403).json({ error: 'Bu projeden kayıt silme yetkiniz yok.' });
+    }
+    await dbClient.run('DELETE FROM project_updates WHERE id = ? AND project_id = ?', [uid, projectId]);
     res.json({ ok: true });
   });
 
@@ -414,7 +516,7 @@ export function createUnitModulesRouter(): Router {
   // Consolidated Works Overview (Projects, Events, Funding, Open Calls, Productions with auto-calculated progress %)
   router.get('/works', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
-    const [allTasks, rawProjects, rawMilestones, rawEvents, rawFunding, rawOpenCalls, rawProductions, driveLinks] =
+    const [allTasks, rawProjects, rawMilestones, rawProjectUpdates, rawEvents, rawFunding, rawOpenCalls, rawProductions, driveLinks] =
       await Promise.all([
         dbClient.query<any>('SELECT id, status, project_name AS projectName, event_name AS eventName, unit_id AS unitId FROM tasks'),
         dbClient.query<any>(
@@ -423,7 +525,17 @@ export function createUnitModulesRouter(): Router {
                   p.start_date AS startDate, p.end_date AS endDate, p.created_at AS createdAt
            FROM projects p LEFT JOIN units u ON u.id = p.unit_id ORDER BY p.created_at DESC`,
         ),
-        dbClient.query<any>('SELECT id, project_id AS projectId, title, progress, status FROM project_milestones ORDER BY sort_order ASC, id ASC'),
+        dbClient.query<any>(
+          'SELECT id, project_id AS projectId, title, owner_name AS ownerName, due_date AS dueDate, progress, status FROM project_milestones ORDER BY sort_order ASC, id ASC',
+        ),
+        dbClient.query<any>(
+          `SELECT pu.id, pu.project_id AS projectId, pu.entry_type AS entryType,
+                  pu.content, pu.entry_date AS entryDate, pu.author_id AS authorId,
+                  COALESCE(u.full_name, 'Kurumsal Kullanıcı') AS authorName, pu.created_at AS createdAt
+           FROM project_updates pu
+           LEFT JOIN users u ON u.id = pu.author_id
+           ORDER BY pu.entry_date DESC, pu.id DESC`,
+        ),
         dbClient.query<any>(
           `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId, u.name AS unitName,
                   e.event_date AS eventDate, e.venue, e.capacity, e.registered_count AS registeredCount,
@@ -454,6 +566,7 @@ export function createUnitModulesRouter(): Router {
       .filter((p) => isExecutive(req.user!) || !p.unitId || req.user!.globalRole === 'member' || canAccessUnitWorkspace(authz, Number(p.unitId)))
       .map((p) => {
         const ms = rawMilestones.filter((m) => Number(m.projectId) === Number(p.id));
+        const ups = rawProjectUpdates.filter((u) => Number(u.projectId) === Number(p.id));
         const keyTitle = String(p.title || '').split(':')[0].toLowerCase();
         const linkedTasks = allTasks.filter(
           (t) => t.projectName && (String(t.projectName).toLowerCase().includes(keyTitle) || String(t.projectName).toLowerCase() === String(p.code).toLowerCase()),
@@ -466,6 +579,7 @@ export function createUnitModulesRouter(): Router {
           completedCount: calc.completedCount,
           totalCount: calc.totalCount,
           milestones: ms,
+          updates: ups,
           driveLinkCount: driveLinks.filter((d) => d.entityType === 'project' && Number(d.entityId) === Number(p.id)).length,
         };
       });

@@ -30,6 +30,7 @@ import {
   getIstanbulTodayIso,
   isTaskOverdue,
   mapTaskStatusToPrimaryBucket,
+  TASK_BUCKET_STYLES,
   type PrimaryTaskBucket,
 } from '../domain/tasks.ts';
 import { RelatedRecordsPanel } from './KnowledgeGraphWorkspace.tsx';
@@ -78,6 +79,8 @@ export function TasksWorkspace({
   const [worksSubTab, setWorksSubTab] = useState<WorksSubTab>(initialWorksSubTab);
   const [tasks, setTasks] = useState<(TaskRecord & { sortOrder?: number })[]>([]);
   const [quickTitle, setQuickTitle] = useState('');
+  const [quickUnitId, setQuickUnitId] = useState<string>(initialUnitFilter ? String(initialUnitFilter) : '');
+  const [quickAssigneeId, setQuickAssigneeId] = useState<string>(String(currentUser.id));
   const [quickSaving, setQuickSaving] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +123,16 @@ export function TasksWorkspace({
 
   const todayIso = getIstanbulTodayIso();
   const activeUnits = useMemo(() => units.filter((u) => u.isActive), [units]);
+  const sortedAssignees = useMemo(() => {
+    const active = users.filter((u) => u.isActive);
+    const rank = (u: UserSummary) => {
+      if (u.id === currentUser.id) return 0;
+      if (u.globalRole === 'general_artistic_director') return 1;
+      if (u.globalRole === 'secretary_general') return 2;
+      return 3;
+    };
+    return [...active].sort((a, b) => rank(a) - rank(b) || a.fullName.localeCompare(b.fullName, 'tr'));
+  }, [users, currentUser.id]);
 
   useEffect(() => {
     setMainTab(initialMainTab);
@@ -336,13 +349,15 @@ export function TasksWorkspace({
     setQuickSaving(true);
     setQuickError(null);
     try {
+      const unitId = quickUnitId ? Number(quickUnitId) : resolveDefaultQuickUnitId();
+      const assigneeId = quickAssigneeId ? Number(quickAssigneeId) : currentUser.id;
       await apiRequest('/tasks', {
         method: 'POST',
         body: {
           title,
           description: '',
-          unitId: resolveDefaultQuickUnitId(),
-          assigneeId: currentUser.id,
+          unitId,
+          assigneeId,
           priority: 'normal',
           status: 'planned',
           projectName: '',
@@ -480,50 +495,41 @@ export function TasksWorkspace({
   const activeBoardColumns = BOARD_COLUMNS;
 
   return (
-    <div className="space-y-5 cmp-enter">
-      {/* Header + Görevler / Çalışmalar Top Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E8E8E8] dark:border-slate-800">
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#004AC6] font-semibold">
-            İŞ TAKİP & KOORDİNASYON
-          </p>
-          <div className="flex flex-wrap items-center gap-3 mt-1">
-            <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#1A1C1C] dark:text-white">
-              İşler
-            </h1>
-            <div className="inline-flex p-0.5 rounded-xl border border-[#E8E8E8] dark:border-slate-800 bg-[#F7F5F0] dark:bg-[#111622]">
-              <button
-                type="button"
-                onClick={() => setMainTab('tasks')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  mainTab === 'tasks'
-                    ? 'bg-[#004AC6] text-white shadow-2xs'
-                    : 'text-[#434655] dark:text-slate-300 hover:text-[#1A1C1C] dark:hover:text-white'
-                }`}
-              >
-                Görevler
-              </button>
-              <button
-                type="button"
-                onClick={() => setMainTab('works')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  mainTab === 'works'
-                    ? 'bg-[#004AC6] text-white shadow-2xs'
-                    : 'text-[#434655] dark:text-slate-300 hover:text-[#1A1C1C] dark:hover:text-white'
-                }`}
-              >
-                Çalışmalar
-              </button>
-            </div>
+    <div className="space-y-4 cmp-enter">
+      {/* Compact Header + Görevler / Çalışmalar Top Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            İşler
+          </h1>
+          <div className="inline-flex p-0.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setMainTab('tasks')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mainTab === 'tasks'
+                  ? 'bg-[#004AC6] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Görevler
+            </button>
+            <button
+              type="button"
+              onClick={() => setMainTab('works')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mainTab === 'works'
+                  ? 'bg-[#004AC6] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Projeler & Çalışmalar
+            </button>
           </div>
-          {mainTab === 'tasks' ? (
-            <p className="text-xs text-[#434655] dark:text-slate-400 mt-1 font-mono tabular-nums">
-              {filteredTasks.length} görev listeleniyor · {overdueCount} geciken kayıt
-            </p>
-          ) : (
-            <p className="text-xs text-[#434655] dark:text-slate-400 mt-1">
-              Projeler, etkinlikler, fon fırsatları, açık çağrılar ve sanatsal prodüksiyonların ortak takip alanı
-            </p>
+          {mainTab === 'tasks' && (
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              {filteredTasks.length} görev{overdueCount > 0 ? ` · ${overdueCount} geciken` : ''}
+            </span>
           )}
         </div>
 
@@ -536,14 +542,14 @@ export function TasksWorkspace({
             )}
             {saveState === 'saved' && (
               <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                Sıra kaydedildi
+                Kaydedildi
               </span>
             )}
             {undoSnapshot && (
               <button
                 type="button"
                 onClick={() => void handleUndoReorder()}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8E8E8] bg-white hover:bg-[#F3F3F3] text-xs font-medium text-[#1A1C1C] cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer cmp-interactive"
               >
                 <Undo2 className="w-3.5 h-3.5" />
                 Geri Al
@@ -553,19 +559,19 @@ export function TasksWorkspace({
               <button
                 type="button"
                 onClick={() => onNavigatePath('/calendar')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer cmp-interactive"
               >
                 <Calendar className="w-3.5 h-3.5 text-[#004AC6]" />
-                Takvimde Gör
+                Takvim
               </button>
             )}
             <button
               type="button"
               onClick={() => setShowCreateForm((v) => !v)}
-              className="px-3.5 py-2 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-[#161B22] hover:bg-[#F3F3F3] dark:hover:bg-slate-800 text-[#1A1C1C] dark:text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer cmp-interactive"
             >
               <Plus className="w-4 h-4 text-[#004AC6]" />
-              {showCreateForm ? 'Formu Kapat' : 'Detaylı Form'}
+              {showCreateForm ? 'Kapat' : 'Detaylı Görev'}
             </button>
           </div>
         )}
@@ -580,23 +586,59 @@ export function TasksWorkspace({
         />
       ) : (
         <>
-          {/* 1-Line Quick Task Add */}
+          {/* 1-Line Quick Task Add with Unit + Assignee Picker */}
           <form onSubmit={handleQuickAddTask} className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               aria-label="Hızlı görev başlığı"
               value={quickTitle}
               onChange={(e) => setQuickTitle(e.target.value)}
-              placeholder="Tek satırda yeni görev ekleyin (başlığı yazıp Enter'a basın)..."
-              className="flex-1 px-4 py-2.5 text-sm bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#004AC6] text-[#1A1C1C] dark:text-white shadow-2xs"
+              placeholder="Yeni görev yazın ve Enter'a basın..."
+              className="flex-1 px-3.5 py-2 text-sm bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#004AC6] text-slate-900 dark:text-white shadow-2xs"
             />
+            <select
+              aria-label="Hızlı görev birimi"
+              value={quickUnitId}
+              onChange={(e) => setQuickUnitId(e.target.value)}
+              className="px-2.5 py-2 text-xs bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#004AC6] sm:max-w-[175px]"
+            >
+              <option value="">Birim (Otomatik)</option>
+              {activeUnits.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name.replace(' Koordinatörlüğü', '')}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Hızlı görev atanan kişi"
+              value={quickAssigneeId}
+              onChange={(e) => setQuickAssigneeId(e.target.value)}
+              className="px-2.5 py-2 text-xs bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#004AC6] sm:max-w-[190px]"
+            >
+              {sortedAssignees.map((u) => {
+                const roleHint =
+                  u.id === currentUser.id
+                    ? ' (Ben)'
+                    : u.globalRole === 'general_artistic_director'
+                      ? ' (GSY)'
+                      : u.globalRole === 'secretary_general'
+                        ? ' (GS)'
+                        : '';
+                return (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName}
+                    {roleHint}
+                  </option>
+                );
+              })}
+            </select>
             <button
               type="submit"
               disabled={quickSaving || !quickTitle.trim()}
-              className="px-5 py-2.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+              className="px-4 py-2 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0 cmp-interactive"
             >
               <Plus className="w-4 h-4" />
-              <span>{quickSaving ? 'Ekleniyor...' : 'Hızlı Ekle'}</span>
+              <span>{quickSaving ? 'Ekleniyor...' : 'Ekle'}</span>
             </button>
           </form>
 
@@ -900,6 +942,7 @@ export function TasksWorkspace({
               {activeBoardColumns.map((col) => {
                 const colTasks = filteredTasks.filter((t) => mapTaskStatusToPrimaryBucket(t.status) === col.bucket);
                 const isDropTarget = dragOverColumn === col.status;
+                const bucketStyle = TASK_BUCKET_STYLES[col.bucket];
                 return (
                   <div
                     key={col.status}
@@ -914,22 +957,29 @@ export function TasksWorkspace({
                       e.preventDefault();
                       void handleDropOnColumn(col.status);
                     }}
-                    className={`rounded-2xl border p-3 min-h-[320px] transition ${
+                    className={`rounded-2xl border p-3 min-h-[340px] transition ${
                       isDropTarget
                         ? 'border-[#004AC6] bg-blue-50/50 dark:bg-blue-950/30 ring-2 ring-[#004AC6]/30'
-                        : 'border-[#E8E8E8] dark:border-slate-800 bg-[#F3F3F3]/60 dark:bg-[#0F131A]'
+                        : 'border-slate-200/90 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0F172A]/80'
                     }`}
                   >
-                    <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-[#E8E8E8] dark:border-slate-800">
-                      <h3 className="text-xs font-semibold tracking-wide uppercase text-[#434655] dark:text-slate-300">
-                        {col.label}
-                      </h3>
-                      <span className="font-mono text-xs tabular-nums text-[#434655] bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded-md border border-[#E8E8E8] dark:border-slate-800">
+                    <div
+                      className={`flex items-center justify-between px-3 py-2 mb-3 rounded-xl border ${bucketStyle.headerBg} ${bucketStyle.headerBorder}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${bucketStyle.dotClass}`} />
+                        <h3 className={`text-xs font-bold tracking-wide uppercase ${bucketStyle.headerText}`}>
+                          {col.label}
+                        </h3>
+                      </div>
+                      <span
+                        className={`font-mono text-xs font-semibold tabular-nums px-2 py-0.5 rounded-md border ${bucketStyle.badgeClass}`}
+                      >
                         {colTasks.length}
                       </span>
                     </div>
 
-                    <div className="space-y-2.5">
+                    <div className="space-y-2.5 cmp-stagger">
                       {colTasks.map((task) => {
                         const overdue = isTaskOverdue(task, todayIso);
                         const isSelected = selectedTask?.id === task.id;
@@ -949,14 +999,14 @@ export function TasksWorkspace({
                               setDragOverColumn(null);
                             }}
                             onClick={() => void openTaskDetail(task.id)}
-                            className={`rounded-xl bg-white dark:bg-[#161B22] border p-3 cursor-grab active:cursor-grabbing transition ${
+                            className={`rounded-xl bg-white dark:bg-[#111827] border ${bucketStyle.cardAccent} p-3 cursor-grab active:cursor-grabbing cmp-card-lift ${
                               isSelected
                                 ? 'border-[#004AC6] ring-1 ring-[#004AC6]'
-                                : 'border-[#E8E8E8] dark:border-slate-800 hover:border-[#2563EB]/60'
+                                : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                              <span className="inline-flex items-center gap-1 text-[#434655] dark:text-slate-400">
+                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
                                 <GripVertical className="w-3 h-3 text-slate-400" />
                                 {task.code}
                               </span>
@@ -965,13 +1015,19 @@ export function TasksWorkspace({
                               </span>
                             </div>
 
-                            <p className="text-xs font-semibold leading-snug mt-1.5 text-[#1A1C1C] dark:text-white">
+                            <p
+                              className={`text-xs font-semibold leading-snug mt-1.5 ${
+                                col.bucket === 'completed'
+                                  ? 'text-slate-500 dark:text-slate-400 line-through'
+                                  : 'text-slate-900 dark:text-white'
+                              }`}
+                            >
                               {task.title}
                             </p>
 
-                            <p className="text-[11px] text-[#434655] dark:text-slate-400 mt-1.5 truncate">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
                               {task.unitName ? task.unitName.replace(' Koordinatörlüğü', '') : 'Kurum Geneli'}
-                              {task.isCrossUnit ? ' · Birimler Arası' : ''}
+                              {task.assigneeName ? ` · ${task.assigneeName}` : ''}
                             </p>
 
                             {/* Accessible keyboard / mobile column move */}
@@ -980,13 +1036,13 @@ export function TasksWorkspace({
                               onClick={(e) => e.stopPropagation()}
                             >
                               <select
-                                aria-label={`${task.code} sütun değiştir`}
+                                aria-label={`${task.code} durum değiştir`}
                                 value={task.status}
                                 onChange={(e) => void handleStatusChange(task.id, e.target.value as TaskStatus)}
-                                className="text-[10px] px-1.5 py-0.5 rounded bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 text-[#434655] dark:text-slate-300"
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border ${bucketStyle.badgeClass}`}
                               >
                                 {Object.entries(TASK_STATUS_LABELS).map(([k, v]) => (
-                                  <option key={k} value={k}>
+                                  <option key={k} value={k} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
                                     {v}
                                   </option>
                                 ))}
@@ -996,7 +1052,7 @@ export function TasksWorkspace({
                                   type="button"
                                   onClick={() => void handleMoveTaskInList(task.id, -1)}
                                   aria-label="Yukarı taşı"
-                                  className="px-1 text-[10px] rounded border border-[#E8E8E8] hover:bg-[#F3F3F3]"
+                                  className="px-1 text-[10px] rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
                                   ↑
                                 </button>
@@ -1004,14 +1060,14 @@ export function TasksWorkspace({
                                   type="button"
                                   onClick={() => void handleMoveTaskInList(task.id, 1)}
                                   aria-label="Aşağı taşı"
-                                  className="px-1 text-[10px] rounded border border-[#E8E8E8] hover:bg-[#F3F3F3]"
+                                  className="px-1 text-[10px] rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
                                   ↓
                                 </button>
                               </div>
                             </div>
 
-                            <div className="mt-2 pt-2 border-t border-[#F3F3F3] dark:border-slate-800 flex items-center justify-between text-[11px] text-[#434655] font-mono tabular-nums">
+                            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
                               <span
                                 className={
                                   overdue ? 'text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1' : ''
@@ -1125,10 +1181,12 @@ export function TasksWorkspace({
                             aria-label={`${task.code} durum`}
                             value={task.status}
                             onChange={(e) => void handleStatusChange(task.id, e.target.value as TaskStatus)}
-                            className="bg-transparent border border-[#E8E8E8] dark:border-slate-700 rounded-lg px-2 py-1 text-xs"
+                            className={`border rounded-lg px-2 py-1 text-xs font-semibold ${
+                              TASK_BUCKET_STYLES[mapTaskStatusToPrimaryBucket(task.status)].badgeClass
+                            }`}
                           >
                             {Object.entries(TASK_STATUS_LABELS).map(([k, v]) => (
-                              <option key={k} value={k}>
+                              <option key={k} value={k} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
                                 {v}
                               </option>
                             ))}
@@ -1327,7 +1385,7 @@ export function TasksWorkspace({
                       type="date"
                       value={selectedTask.dueDate ?? ''}
                       onChange={(e) => void handleUpdateSelectedField({ dueDate: e.target.value || null })}
-                      className="w-full px-2.5 py-2 font-mono bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                      className="w-full px-2.5 py-2 font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
                     />
                   </div>
                 </div>

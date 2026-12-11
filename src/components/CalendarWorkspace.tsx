@@ -409,7 +409,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => onNavigatePath('/timeline')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Clock className="w-3.5 h-3.5 text-[#004AC6]" />
               Kurumsal İlerleme
@@ -418,7 +418,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => loadEvents()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Yenile
@@ -1117,14 +1117,14 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
                   </div>
                 )}
                 {selectedItem.description && (
-                  <p className="p-3 rounded-lg bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                  <p className="p-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
                     {selectedItem.description}
                   </p>
                 )}
               </div>
 
               {onNavigatePath && (
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5E1D8] dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2E8F0] dark:border-slate-800">
                   {selectedItem.sourceType === 'task' && (
                     <button
                       type="button"
@@ -1143,7 +1143,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
                       setSelectedItem(null);
                       onNavigatePath('/timeline');
                     }}
-                    className="px-3 py-1.5 rounded-lg border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 cursor-pointer"
                   >
                     İlerleme Çizelgesi
                   </button>

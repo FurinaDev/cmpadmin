@@ -195,3 +195,76 @@ export function buildGoogleDrivePreviewUrl(rawUrl: string, fileId?: string): str
   return `https://drive.google.com/file/d/${id}/preview`;
 }
 
+export function sanitizeLinkedinUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return '';
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) return '';
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function formatWhatsAppUrl(rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length < 10) return '';
+  let normalized = digits;
+  if (digits.length === 10 && digits.startsWith('5')) {
+    normalized = `90${digits}`;
+  } else if (digits.length === 11 && digits.startsWith('05')) {
+    normalized = `90${digits.slice(1)}`;
+  } else if (digits.startsWith('00')) {
+    normalized = digits.slice(2);
+  }
+  return `https://wa.me/${normalized}`;
+}
+
+export const TASK_BUCKET_STYLES: Record<
+  PrimaryTaskBucket,
+  {
+    label: string;
+    dotClass: string;
+    headerBg: string;
+    headerBorder: string;
+    headerText: string;
+    badgeClass: string;
+    cardAccent: string;
+  }
+> = {
+  todo: {
+    label: 'Yapılacak',
+    dotClass: 'bg-indigo-500',
+    headerBg: 'bg-indigo-50/75 dark:bg-indigo-950/35',
+    headerBorder: 'border-indigo-200/80 dark:border-indigo-800/60',
+    headerText: 'text-indigo-700 dark:text-indigo-300',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/60',
+    cardAccent: 'border-l-[3px] border-l-indigo-500',
+  },
+  in_progress: {
+    label: 'Devam Ediyor',
+    dotClass: 'bg-amber-500',
+    headerBg: 'bg-amber-50/80 dark:bg-amber-950/30',
+    headerBorder: 'border-amber-200/80 dark:border-amber-800/60',
+    headerText: 'text-amber-700 dark:text-amber-300',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60',
+    cardAccent: 'border-l-[3px] border-l-amber-500',
+  },
+  completed: {
+    label: 'Tamamlandı',
+    dotClass: 'bg-emerald-500',
+    headerBg: 'bg-emerald-50/80 dark:bg-emerald-950/30',
+    headerBorder: 'border-emerald-200/80 dark:border-emerald-800/60',
+    headerText: 'text-emerald-700 dark:text-emerald-300',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60',
+    cardAccent: 'border-l-[3px] border-l-emerald-500',
+  },
+};
+
+

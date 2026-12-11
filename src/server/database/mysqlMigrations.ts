@@ -1693,6 +1693,25 @@ export const MYSQL_MIGRATIONS: MysqlMigration[] = [
       `ALTER TABLE google_workspace_connections ADD COLUMN preferences_json JSON NULL`,
     ],
   },
+  {
+    version: '008_v290_linkedin_and_project_updates',
+    description: 'Add users.linkedin_url and project_updates timeline table for dated project progress and decisions',
+    statements: [
+      `ALTER TABLE users ADD COLUMN linkedin_url VARCHAR(512) NOT NULL DEFAULT ''`,
+      `CREATE TABLE IF NOT EXISTS project_updates (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        project_id BIGINT UNSIGNED NOT NULL,
+        entry_type ENUM('progress','decision','addition','risk') NOT NULL DEFAULT 'progress',
+        content TEXT NULL,
+        entry_date VARCHAR(32) NOT NULL DEFAULT '',
+        author_id BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_pu_proj (project_id, entry_date),
+        CONSTRAINT fk_pu_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        CONSTRAINT fk_pu_author FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
 ];
 
 async function mysqlColumnExists(client: DbClient, tableName: string, columnName: string): Promise<boolean> {

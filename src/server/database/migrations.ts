@@ -1363,6 +1363,37 @@ const MIGRATIONS: Migration[] = [
       safeAlter(`ALTER TABLE google_workspace_connections ADD COLUMN preferences_json TEXT`);
     },
   },
+  {
+    version: '008_v290_linkedin_and_project_updates',
+    description: 'Add users.linkedin_url and project_updates timeline table for dated project progress and decisions',
+    up: (db) => {
+      const safeAlter = (sql: string) => {
+        try {
+          db.exec(sql);
+        } catch (err: any) {
+          if (!String(err?.message || '').toLowerCase().includes('duplicate column')) {
+            throw err;
+          }
+        }
+      };
+
+      safeAlter(`ALTER TABLE users ADD COLUMN linkedin_url TEXT NOT NULL DEFAULT ''`);
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS project_updates (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          entry_type TEXT NOT NULL DEFAULT 'progress'
+            CHECK (entry_type IN ('progress', 'decision', 'addition', 'risk')),
+          content TEXT NOT NULL,
+          entry_date TEXT NOT NULL DEFAULT '',
+          author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_updates_proj ON project_updates(project_id, entry_date DESC, id DESC);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

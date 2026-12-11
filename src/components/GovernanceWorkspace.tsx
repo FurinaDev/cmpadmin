@@ -1,44 +1,40 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Shield,
+  Mail,
+  Phone,
+  Settings,
+  Plus,
   UserPlus,
+  Link2,
+  History,
+  Search,
+  X,
+  Edit3,
+  KeyRound,
+  Snowflake,
+  PlayCircle,
+  Trash2,
+  LogOut,
   Copy,
   Check,
-  History,
-  Building2,
-  Plus,
-  Trash2,
-  Search,
+  Shield,
   Users,
-  KeyRound,
-  AlertTriangle,
-  Pencil,
-  PauseCircle,
-  PlayCircle,
-  Archive,
-  RotateCcw,
-  LogOut,
-  X,
+  MessageCircle,
+  RefreshCw,
 } from 'lucide-react';
-import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
 import {
   ALL_DELEGATED_PERMISSIONS,
   GLOBAL_ROLE_LABELS,
+  type AccountStatus,
   type DelegatedPermissionKey,
   type GlobalRole,
   type UnitRecord,
   type UserSummary,
 } from '../domain/types.ts';
-import {
-  ConfirmationDialog,
-  PageHeader,
-  PrimaryButton,
-  RoleBadge,
-  SecondaryButton,
-  StatusBadge,
-  SurfaceCard,
-  UserAvatar,
-} from './ui/CmpUi.tsx';
+import { formatWhatsAppUrl, sanitizeLinkedinUrl } from '../domain/tasks.ts';
+import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
+import { ConfirmationDialog, RoleBadge, UserAvatar } from './ui/CmpUi.tsx';
 
 interface GovernanceWorkspaceProps {
   currentUser: UserSummary;
@@ -47,820 +43,1250 @@ interface GovernanceWorkspaceProps {
   users: UserSummary[];
   initialUnitId?: number | null;
   onRefreshCore: () => Promise<void>;
+  onOpenMailCompose?: (to: string, subject?: string) => void;
+}
+
+type DirectoryFilter =
+  | { kind: 'all' }
+  | { kind: 'executive_board' }
+  | { kind: 'advisory_board' }
+  | { kind: 'unit'; unitId: number };
+
+function LinkedInIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M19 3A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3H19M8.34 17V10.67H6.24V17H8.34M7.29 9.8A1.22 1.22 0 1 0 7.29 7.36A1.22 1.22 0 0 0 7.29 9.8M17.76 17V13.45C17.76 11.55 16.75 10.67 15.39 10.67C14.3 10.67 13.81 11.27 13.54 11.69V10.67H11.44C11.47 11.26 11.44 17 11.44 17H13.54V13.46C13.54 13.27 13.55 13.08 13.61 12.95C13.76 12.57 14.11 12.18 14.69 12.18C15.45 12.18 15.76 12.76 15.76 13.61V17H17.76Z" />
+    </svg>
+  );
+}
+
+function generateStrongPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$';
+  let out = 'Cmp26!';
+  for (let i = 0; i < 6; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
 }
 
 export function GovernanceWorkspace({
   currentUser,
-  canManageUsers = false,
+  canManageUsers: canManageUsersProp,
   units,
   users,
-  initialUnitId = null,
+  initialUnitId,
   onRefreshCore,
+  onOpenMailCompose,
 }: GovernanceWorkspaceProps) {
-  const [section, setSection] = useState<'units' | 'users' | 'history'>('units');
-  const [selectedUnitId, setSelectedUnitId] = useState<number>(
-    initialUnitId ?? units.find((u) => u.isActive)?.id ?? units[0]?.id ?? 0,
-  );
-  const [history, setHistory] = useState<any[]>([]);
-  const [invitations, setInvitations] = useState<any[]>([]);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [userSearch, setUserSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'frozen' | 'archived' | 'all'>('active');
-  const [directoryUsers, setDirectoryUsers] = useState<UserSummary[]>(users);
-  const [loadingDirectory, setLoadingDirectory] = useState(false);
-  const [userSubMode, setUserSubMode] = useState<'direct' | 'invite'>('direct');
+  const isGAD = currentUser.globalRole === 'general_artistic_director';
+  const isSG = currentUser.globalRole === 'secretary_general';
+  const isExec = isGAD || isSG;
+  const canManageUsers = Boolean(canManageUsersProp || isExec);
 
-  // Direct User Creation form
+  const [managedUsers, setManagedUsers] = useState<UserSummary[]>(users);
+  const [statusFilter, setStatusFilter] = useState<'active' | 'frozen' | 'archived' | 'all'>('active');
+  const [directoryFilter, setDirectoryFilter] = useState<DirectoryFilter>(
+    initialUnitId ? { kind: 'unit', unitId: initialUnitId } : { kind: 'all' },
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Slide-over & modal state
+  const [unitDrawerId, setUnitDrawerId] = useState<number | null>(null);
+  const [editingUser, setEditingUser] = useState<UserSummary | null>(null);
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [createUnitOpen, setCreateUnitOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  // Feedback
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  // Confirmation dialogs
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserSummary | null>(null);
+  const [deleteUnitTarget, setDeleteUnitTarget] = useState<UnitRecord | null>(null);
+
+  // Unit drawer fields
+  const [coordCandidate, setCoordCandidate] = useState('');
+  const [respCandidate, setRespCandidate] = useState('');
+  const [permDraft, setPermDraft] = useState<DelegatedPermissionKey[]>([]);
+  const [addMemberCandidate, setAddMemberCandidate] = useState('');
+  const [unitEmailDraft, setUnitEmailDraft] = useState('');
+
+  // Create user fields
   const [newFullName, setNewFullName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [newGlobalRole, setNewGlobalRole] = useState<GlobalRole>('member');
   const [newTitle, setNewTitle] = useState('');
   const [newPhone, setNewPhone] = useState('');
-  const [newRole, setNewRole] = useState<GlobalRole>('member');
+  const [newLinkedin, setNewLinkedin] = useState('');
   const [newUnitIds, setNewUnitIds] = useState<number[]>([]);
-  const [creatingUser, setCreatingUser] = useState(false);
+  const [savingUser, setSavingUser] = useState(false);
 
-  // Inline Edit User drawer state
-  const [editingUserId, setEditingUserId] = useState<number | null>(null);
-  const [editFullName, setEditFullName] = useState('');
+  // Edit user & security fields
+  const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
-  const [editPhone, setEditPhone] = useState('');
   const [editTitle, setEditTitle] = useState('');
-  const [editGlobalRole, setEditGlobalRole] = useState<GlobalRole>('member');
-  const [editEmailVerified, setEditEmailVerified] = useState(true);
+  const [editPhone, setEditPhone] = useState('');
+  const [editLinkedin, setEditLinkedin] = useState('');
+  const [editRole, setEditRole] = useState<GlobalRole>('member');
   const [editUnitIds, setEditUnitIds] = useState<number[]>([]);
-  const [savingEditUser, setSavingEditUser] = useState(false);
-  const [busyUserId, setBusyUserId] = useState<number | null>(null);
-  const [restoreEmailMap, setRestoreEmailMap] = useState<Record<number, string>>({});
-  const [resetPreviewNotice, setResetPreviewNotice] = useState<{ fullName: string; token: string } | null>(null);
+  const [directResetPassword, setDirectResetPassword] = useState('');
+  const [generatedResetLink, setGeneratedResetLink] = useState<string | null>(null);
 
-  // User deletion confirmation dialog
-  const [deleteTarget, setDeleteTarget] = useState<UserSummary | null>(null);
-  const [deleteReason, setDeleteReason] = useState('');
-  const [deletingUser, setDeletingUser] = useState(false);
+  // Invite link modal
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<GlobalRole>('member');
+  const [inviteUnitId, setInviteUnitId] = useState('');
+  const [generatedInvite, setGeneratedInvite] = useState<string | null>(null);
 
-  // Invitation form
-  const [invEmail, setInvEmail] = useState('');
-  const [invName, setInvName] = useState('');
-  const [invRole, setInvRole] = useState<GlobalRole>('member');
-  const [invUnitId, setInvUnitId] = useState<string>('');
-  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  // New Unit form state
-  const [showNewUnit, setShowNewUnit] = useState(false);
+  // Create unit modal
   const [newUnitName, setNewUnitName] = useState('');
-  const [newUnitSlug, setNewUnitSlug] = useState('');
-  const [newUnitDesc, setNewUnitDesc] = useState('');
   const [newUnitEmail, setNewUnitEmail] = useState('');
+  const [newUnitDesc, setNewUnitDesc] = useState('');
 
-  const isGAD = currentUser.globalRole === 'general_artistic_director';
-  const canManageAccounts =
-    canManageUsers || isGAD || currentUser.globalRole === 'secretary_general';
+  // History data
+  const [history, setHistory] = useState<any[]>([]);
 
-  const selectedUnit = units.find((u) => u.id === selectedUnitId) ?? units[0];
-  const isCoordinatorOfSelected = selectedUnit?.coordinator?.userId === currentUser.id;
-  const canManageResponsible = isGAD || isCoordinatorOfSelected;
-
-  async function loadDirectoryUsers(filter: 'active' | 'frozen' | 'archived' | 'all' = statusFilter) {
-    if (!canManageAccounts) {
-      setDirectoryUsers(users);
-      return;
-    }
-    setLoadingDirectory(true);
+  const loadManagedUsers = useCallback(async () => {
     try {
-      const res = await apiRequest<{ users: UserSummary[] }>(`/users?status=${filter}`);
-      setDirectoryUsers(Array.isArray(res.users) ? res.users : users);
+      const qs = canManageUsers ? `?status=${statusFilter}` : '';
+      const res = await apiRequest<{ users: UserSummary[] }>(`/users${qs}`);
+      setManagedUsers(res.users);
     } catch {
-      setDirectoryUsers(users);
-    } finally {
-      setLoadingDirectory(false);
+      setManagedUsers(users);
     }
-  }
+  }, [canManageUsers, statusFilter, users]);
 
   useEffect(() => {
-    void loadDirectoryUsers(statusFilter);
-  }, [canManageAccounts, statusFilter, users]);
+    void loadManagedUsers();
+  }, [loadManagedUsers]);
 
-  const filteredUsers = useMemo(() => {
-    const base = canManageAccounts ? directoryUsers : users;
-    const q = userSearch.trim().toLocaleLowerCase('tr-TR');
-    if (!q) return base;
-    return base.filter((u) =>
-      `${u.fullName} ${u.email} ${u.title} ${u.phone ?? ''} ${GLOBAL_ROLE_LABELS[u.globalRole]}`
-        .toLocaleLowerCase('tr-TR')
-        .includes(q),
-    );
-  }, [canManageAccounts, directoryUsers, users, userSearch]);
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ history: any[] }>('/units/history');
+      setHistory(res.history);
+    } catch {
+      setHistory([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (historyOpen) void loadHistory();
+  }, [historyOpen, loadHistory]);
+
+  const activeUnitForDrawer = useMemo(
+    () => units.find((u) => u.id === unitDrawerId) || null,
+    [units, unitDrawerId],
+  );
+
+  useEffect(() => {
+    if (activeUnitForDrawer) {
+      setCoordCandidate(activeUnitForDrawer.coordinator ? String(activeUnitForDrawer.coordinator.userId) : '');
+      setRespCandidate(activeUnitForDrawer.responsible ? String(activeUnitForDrawer.responsible.userId) : '');
+      setPermDraft(activeUnitForDrawer.responsible?.delegatedPermissions ?? []);
+      setUnitEmailDraft(activeUnitForDrawer.officialEmail || '');
+      setAddMemberCandidate('');
+    }
+  }, [activeUnitForDrawer]);
+
+  const openEditUser = (u: UserSummary) => {
+    setEditingUser(u);
+    setEditName(u.fullName);
+    setEditEmail(u.email || '');
+    setEditTitle(u.title || '');
+    setEditPhone(u.phone || '');
+    setEditLinkedin(u.linkedinUrl || '');
+    setEditRole(u.globalRole);
+    setEditUnitIds(u.unitIds || []);
+    setDirectResetPassword('');
+    setGeneratedResetLink(null);
+    setError(null);
+  };
+
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedText(text);
+      setTimeout(() => setCopiedText(null), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const activeUnits = useMemo(() => units.filter((u) => u.isActive), [units]);
+  const passiveUnits = useMemo(() => units.filter((u) => !u.isActive), [units]);
 
-  async function loadExtras() {
-    const [histRes, invRes] = await Promise.all([
-      apiRequest<{ history: any[] } | any[]>('/units/history').catch(() => ({ history: [] })),
-      canManageAccounts
-        ? apiRequest<{ invitations: any[] } | any[]>('/invitations').catch(() => ({ invitations: [] }))
-        : Promise.resolve({ invitations: [] }),
-    ]);
-    setHistory(Array.isArray(histRes) ? histRes : histRes.history ?? []);
-    setInvitations(Array.isArray(invRes) ? invRes : invRes.invitations ?? []);
-  }
+  // Governance body member sets
+  const coordinatorUserIds = useMemo(
+    () => new Set(activeUnits.map((u) => u.coordinator?.userId).filter((id): id is number => Boolean(id))),
+    [activeUnits],
+  );
 
-  useEffect(() => {
-    void loadExtras();
-  }, [canManageAccounts]);
+  const executiveBoardMembers = useMemo(
+    () =>
+      managedUsers.filter(
+        (u) =>
+          u.isActive &&
+          (u.globalRole === 'general_artistic_director' ||
+            u.globalRole === 'secretary_general' ||
+            coordinatorUserIds.has(u.id)),
+      ),
+    [managedUsers, coordinatorUserIds],
+  );
 
-  useEffect(() => {
-    if (initialUnitId) setSelectedUnitId(initialUnitId);
-  }, [initialUnitId]);
+  const advisoryBoardMembers = useMemo(
+    () => managedUsers.filter((u) => u.isActive && u.globalRole === 'advisory_board'),
+    [managedUsers],
+  );
 
-  async function handleAssignCoordinator(userIdStr: string) {
-    if (!selectedUnit) return;
-    setFeedback(null);
-    try {
-      await apiRequest(`/units/${selectedUnit.id}/coordinator`, {
-        method: 'PUT',
-        body: { userId: userIdStr ? Number(userIdStr) : null },
-      });
-      await Promise.all([onRefreshCore(), loadExtras()]);
-      setFeedback({ type: 'ok', text: `${selectedUnit.name} koordinatörlük ataması güncellendi.` });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Koordinatör ataması yapılamadı.' });
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return managedUsers.filter((u) => {
+      if (directoryFilter.kind === 'executive_board') {
+        const isBoard =
+          u.globalRole === 'general_artistic_director' ||
+          u.globalRole === 'secretary_general' ||
+          coordinatorUserIds.has(u.id);
+        if (!isBoard) return false;
+      } else if (directoryFilter.kind === 'advisory_board') {
+        if (u.globalRole !== 'advisory_board') return false;
+      } else if (directoryFilter.kind === 'unit') {
+        const unit = units.find((item) => item.id === directoryFilter.unitId);
+        const inUnit =
+          unit?.memberIds.includes(u.id) ||
+          unit?.coordinator?.userId === u.id ||
+          unit?.responsible?.userId === u.id ||
+          u.unitIds?.includes(directoryFilter.unitId);
+        if (!inUnit) return false;
+      }
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.title || '').toLowerCase().includes(q) ||
+        (GLOBAL_ROLE_LABELS[u.globalRole] || '').toLowerCase().includes(q)
+      );
+    });
+  }, [managedUsers, directoryFilter, searchQuery, coordinatorUserIds, units]);
+
+  const canModifyTarget = (target: UserSummary) => {
+    if (!canManageUsers) return false;
+    if (
+      (target.globalRole === 'general_artistic_director' || target.globalRole === 'secretary_general') &&
+      !isGAD
+    ) {
+      return false;
     }
-  }
+    return true;
+  };
 
-  async function handleAssignResponsible(userIdStr: string) {
-    if (!selectedUnit) return;
-    setFeedback(null);
-    try {
-      await apiRequest(`/units/${selectedUnit.id}/responsible`, {
-        method: 'PUT',
-        body: {
-          userId: userIdStr ? Number(userIdStr) : null,
-          delegatedPermissions: selectedUnit.responsible?.delegatedPermissions,
-        },
-      });
-      await Promise.all([onRefreshCore(), loadExtras()]);
-      setFeedback({ type: 'ok', text: `${selectedUnit.name} birim sorumlusu ataması güncellendi.` });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Birim sorumlusu ataması yapılamadı.' });
+  const handleMailAction = (email: string, subject?: string) => {
+    if (!email) return;
+    if (onOpenMailCompose) {
+      onOpenMailCompose(email, subject);
+    } else {
+      window.location.href = `mailto:${encodeURIComponent(email)}`;
     }
-  }
+  };
 
-  async function handleTogglePermission(permKey: DelegatedPermissionKey) {
-    if (!selectedUnit || !selectedUnit.responsible) return;
-    setFeedback(null);
-    const current = new Set(selectedUnit.responsible.delegatedPermissions ?? []);
-    if (current.has(permKey)) current.delete(permKey);
-    else current.add(permKey);
-
-    try {
-      await apiRequest(`/units/${selectedUnit.id}/responsible/permissions`, {
-        method: 'PATCH',
-        body: { delegatedPermissions: Array.from(current) },
-      });
-      await Promise.all([onRefreshCore(), loadExtras()]);
-      setFeedback({ type: 'ok', text: 'Devredilen birim sorumlusu yetkileri kaydedildi.' });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Yetki güncellenemedi.' });
-    }
-  }
-
-  async function handleToggleMember(userId: number, isCurrentlyMember: boolean) {
-    if (!selectedUnit) return;
-    setFeedback(null);
-    try {
-      await apiRequest(`/units/${selectedUnit.id}/members`, {
-        method: 'POST',
-        body: { userId, action: isCurrentlyMember ? 'remove' : 'add' },
-      });
-      await onRefreshCore();
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Üyelik güncellenemedi.' });
-    }
-  }
-
-  async function handleToggleUnitActive(unitId: number) {
-    setFeedback(null);
-    try {
-      await apiRequest(`/units/${unitId}/toggle-active`, { method: 'PATCH' });
-      await onRefreshCore();
-      setFeedback({ type: 'ok', text: 'Koordinatörlük durumu güncellendi.' });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Durum değiştirilemedi.' });
-    }
-  }
-
-  async function handleCreateUnit(e: React.FormEvent) {
+  // Actions
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setFeedback(null);
-    try {
-      await apiRequest('/units', {
-        method: 'POST',
-        body: {
-          name: newUnitName,
-          slug: newUnitSlug,
-          description: newUnitDesc,
-          officialEmail: newUnitEmail,
-        },
-      });
-      setShowNewUnit(false);
-      setNewUnitName('');
-      setNewUnitSlug('');
-      setNewUnitDesc('');
-      setNewUnitEmail('');
-      await onRefreshCore();
-      setFeedback({ type: 'ok', text: 'Yeni koordinatörlük kurumsal kayıt defterine eklendi.' });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Birim oluşturulamadı.' });
-    }
-  }
-
-  async function handleCreateDirectUser(e: React.FormEvent) {
-    e.preventDefault();
-    setFeedback(null);
-    setCreatingUser(true);
+    setError(null);
+    setNotice(null);
+    setSavingUser(true);
     try {
       await apiRequest('/users', {
         method: 'POST',
         body: {
-          fullName: newFullName.trim(),
-          email: newEmail.trim(),
+          fullName: newFullName,
+          email: newEmail,
           password: newPassword,
-          globalRole: newRole,
-          title: newTitle.trim(),
-          phone: newPhone.trim(),
+          globalRole: newGlobalRole,
+          title: newTitle,
+          phone: newPhone,
+          linkedinUrl: newLinkedin,
           unitIds: newUnitIds,
         },
       });
+      setNotice(`${newFullName.trim()} hesabı oluşturuldu.`);
+      setCreateUserOpen(false);
       setNewFullName('');
       setNewEmail('');
       setNewPassword('');
       setNewTitle('');
       setNewPhone('');
-      setNewRole('member');
+      setNewLinkedin('');
       setNewUnitIds([]);
-      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
-      setFeedback({
-        type: 'ok',
-        text: 'Yeni kullanıcı hesabı oluşturuldu ve denetim kayıtlarına (user_created) işlendi.',
-      });
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Kullanıcı oluşturulamadı.' });
+      setError(err?.message || 'Kullanıcı oluşturulamadı.');
     } finally {
-      setCreatingUser(false);
+      setSavingUser(false);
     }
-  }
+  };
 
-  async function handleConfirmDeleteUser() {
-    if (!deleteTarget) return;
-    setDeletingUser(true);
-    setFeedback(null);
-    try {
-      const res = await apiRequest<{ message?: string }>(`/users/${deleteTarget.id}`, {
-        method: 'DELETE',
-        body: { reason: deleteReason.trim() || 'Yetkili tarafından hesap kaldırıldı.' },
-      });
-      setDeleteTarget(null);
-      setDeleteReason('');
-      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
-      setFeedback({
-        type: 'ok',
-        text: res.message || 'Kullanıcı hesabı kaldırıldı ve denetim kaydına işlendi.',
-      });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Kullanıcı silinemedi.' });
-      setDeleteTarget(null);
-    } finally {
-      setDeletingUser(false);
-    }
-  }
-
-  async function handleCreateInvitation(e: React.FormEvent) {
+  const handleSaveEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setFeedback(null);
-    setGeneratedLink(null);
+    if (!editingUser) return;
+    setError(null);
+    setNotice(null);
+    setSavingUser(true);
     try {
-      const res = await apiRequest<any>('/invitations', {
-        method: 'POST',
+      const res = await apiRequest<{ message: string }>(`/users/${editingUser.id}`, {
+        method: 'PATCH',
         body: {
-          email: invEmail,
-          fullName: invName,
-          globalRole: invRole,
-          unitId: invUnitId ? Number(invUnitId) : null,
+          fullName: editName,
+          email: editEmail,
+          title: editTitle,
+          phone: editPhone,
+          linkedinUrl: editLinkedin,
+          globalRole: editRole,
+          unitIds: editUnitIds,
         },
       });
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      setGeneratedLink(`${origin}/?invite=${res.inviteToken}`);
-      setInvEmail('');
-      setInvName('');
-      await loadExtras();
-      setFeedback({ type: 'ok', text: 'Tek kullanımlık davet bağlantısı oluşturuldu ve denetim kaydına işlendi.' });
+      setNotice(res.message);
+      setEditingUser(null);
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Davet oluşturulamadı.' });
-    }
-  }
-
-  async function handleGlobalRoleChange(userId: number, globalRole: GlobalRole) {
-    setFeedback(null);
-    try {
-      await apiRequest(`/users/${userId}/global-role`, {
-        method: 'PATCH',
-        body: { globalRole },
-      });
-      await onRefreshCore();
-      setFeedback({ type: 'ok', text: 'Kurumsal üst rol güncellendi ve denetim kaydına işlendi.' });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Rol değiştirilemedi.' });
-    }
-  }
-
-  function canManageRow(u: UserSummary): boolean {
-    if (!canManageAccounts) return false;
-    if (u.id === currentUser.id) return false;
-    if (!isGAD && (u.globalRole === 'general_artistic_director' || u.globalRole === 'secretary_general')) {
-      return false;
-    }
-    return true;
-  }
-
-  function canEditRow(u: UserSummary): boolean {
-    if (!canManageAccounts) return false;
-    if (!isGAD && (u.globalRole === 'general_artistic_director' || u.globalRole === 'secretary_general')) {
-      return false;
-    }
-    return true;
-  }
-
-  function openEditUser(u: UserSummary) {
-    setEditingUserId(u.id);
-    setEditFullName(u.fullName || '');
-    setEditEmail(u.email || '');
-    setEditPhone(u.phone || '');
-    setEditTitle(u.title || '');
-    setEditGlobalRole(u.globalRole);
-    setEditEmailVerified(u.emailVerified ?? true);
-    const derivedUnitIds =
-      Array.isArray(u.unitIds) && u.unitIds.length > 0
-        ? u.unitIds
-        : units.filter((un) => un.memberIds.includes(u.id)).map((un) => un.id);
-    setEditUnitIds(derivedUnitIds);
-  }
-
-  async function handleSaveEditUser(e: React.FormEvent, targetUser: UserSummary) {
-    e.preventDefault();
-    setSavingEditUser(true);
-    setFeedback(null);
-    try {
-      const body: Record<string, unknown> = {
-        fullName: editFullName.trim(),
-        phone: editPhone.trim(),
-        title: editTitle.trim(),
-      };
-      if (targetUser.accountStatus !== 'archived') {
-        body.email = editEmail.trim();
-        body.emailVerified = editEmailVerified;
-        body.unitIds = editUnitIds;
-      }
-      if (isGAD && targetUser.id !== currentUser.id) {
-        body.globalRole = editGlobalRole;
-      }
-      const res = await apiRequest<{ message?: string }>(`/users/${targetUser.id}`, {
-        method: 'PATCH',
-        body,
-      });
-      setEditingUserId(null);
-      await Promise.all([onRefreshCore(), loadDirectoryUsers()]);
-      setFeedback({ type: 'ok', text: res.message || `${editFullName.trim()} profili güncellendi.` });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Profil güncellenemedi.' });
+      setError(err?.message || 'Kullanıcı güncellenemedi.');
     } finally {
-      setSavingEditUser(false);
+      setSavingUser(false);
     }
-  }
+  };
 
-  async function handleUserStatusAction(
-    u: UserSummary,
-    action: 'freeze' | 'reactivate' | 'archive' | 'restore',
-  ) {
-    setBusyUserId(u.id);
-    setFeedback(null);
+  const handleSendResetLink = async (userId: number) => {
+    setError(null);
+    setNotice(null);
     try {
-      const body: Record<string, unknown> = { action };
-      if (action === 'restore') {
-        body.restoreEmail = (restoreEmailMap[u.id] ?? u.email ?? '').trim();
-      }
-      const res = await apiRequest<{ message?: string }>(`/users/${u.id}/status`, {
-        method: 'PATCH',
-        body,
-      });
-      await Promise.all([onRefreshCore(), loadExtras(), loadDirectoryUsers()]);
-      setFeedback({ type: 'ok', text: res.message || 'Kullanıcı hesap durumu güncellendi.' });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Hesap durumu değiştirilemedi.' });
-    } finally {
-      setBusyUserId(null);
-    }
-  }
-
-  async function handleForcePasswordReset(u: UserSummary) {
-    setBusyUserId(u.id);
-    setFeedback(null);
-    setResetPreviewNotice(null);
-    try {
-      const res = await apiRequest<{ message?: string; previewResetToken?: string }>(
-        `/users/${u.id}/force-password-reset`,
-        { method: 'POST', body: { revokeSessions: true } },
-      );
-      if (res.previewResetToken) {
-        setResetPreviewNotice({ fullName: u.fullName, token: res.previewResetToken });
-      }
-      await loadDirectoryUsers();
-      setFeedback({
-        type: 'ok',
-        text: res.message || `${u.fullName} için parola sıfırlama talebi oluşturuldu.`,
-      });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Parola sıfırlama başlatılamadı.' });
-    } finally {
-      setBusyUserId(null);
-    }
-  }
-
-  async function handleRevokeSessions(u: UserSummary) {
-    setBusyUserId(u.id);
-    setFeedback(null);
-    try {
-      const res = await apiRequest<{ message?: string }>(`/users/${u.id}/revoke-sessions`, {
+      const res = await apiRequest<{
+        message: string;
+        emailSent?: boolean;
+        resetPath?: string;
+        previewResetToken?: string;
+      }>(`/users/${userId}/force-password-reset`, {
         method: 'POST',
+        body: { sendEmail: true, revokeSessions: true },
       });
-      setFeedback({
-        type: 'ok',
-        text: res.message || `${u.fullName} kullanıcısının aktif oturumları kapatıldı.`,
-      });
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Oturumlar kapatılamadı.' });
-    } finally {
-      setBusyUserId(null);
-    }
-  }
-
-  function getUserUnitBadges(userId: number) {
-    const badges: { label: string; kind: 'coord' | 'resp' | 'member' }[] = [];
-    for (const u of units) {
-      const short = u.name.replace(' Koordinatörlüğü', '');
-      if (u.coordinator?.userId === userId) {
-        badges.push({ label: `${short} · Koord.`, kind: 'coord' });
-      } else if (u.responsible?.userId === userId) {
-        badges.push({ label: `${short} · Sorumlu`, kind: 'resp' });
-      } else if (u.memberIds.includes(userId)) {
-        badges.push({ label: short, kind: 'member' });
+      setNotice(res.message);
+      if (res.resetPath && typeof window !== 'undefined') {
+        setGeneratedResetLink(`${window.location.origin}${res.resetPath}`);
       }
+      await loadManagedUsers();
+    } catch (err: any) {
+      setError(err?.message || 'Sıfırlama bağlantısı üretilemedi.');
     }
-    return badges;
-  }
+  };
+
+  const handleDirectPasswordReset = async (userId: number) => {
+    if (directResetPassword.length < 8) {
+      setError('Yeni parola en az 8 karakter olmalıdır.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/users/${userId}/force-password-reset`, {
+        method: 'POST',
+        body: { newPassword: directResetPassword, revokeSessions: true },
+      });
+      setNotice(res.message);
+      setDirectResetPassword('');
+      await loadManagedUsers();
+    } catch (err: any) {
+      setError(err?.message || 'Parola güncellenemedi.');
+    }
+  };
+
+  const handleStatusChange = async (user: UserSummary, action: 'freeze' | 'reactivate' | 'archive' | 'restore') => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/users/${user.id}/status`, {
+        method: 'PATCH',
+        body: { action },
+      });
+      setNotice(res.message);
+      setEditingUser(null);
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Durum değiştirilemedi.');
+    }
+  };
+
+  const handleRevokeSessions = async (userId: number) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/users/${userId}/revoke-sessions`, { method: 'POST' });
+      setNotice(res.message);
+    } catch (err: any) {
+      setError(err?.message || 'Oturumlar sonlandırılamadı.');
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteUserTarget) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/users/${deleteUserTarget.id}`, { method: 'DELETE' });
+      setNotice(res.message);
+      setDeleteUserTarget(null);
+      setEditingUser(null);
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Kullanıcı silinemedi.');
+      setDeleteUserTarget(null);
+    }
+  };
+
+  const handleGenerateInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      const res = await apiRequest<{ invitePath: string }>('/invitations', {
+        method: 'POST',
+        body: { email: inviteEmail, globalRole: inviteRole, unitId: inviteUnitId ? Number(inviteUnitId) : null },
+      });
+      const fullUrl = typeof window !== 'undefined' ? `${window.location.origin}${res.invitePath}` : res.invitePath;
+      setGeneratedInvite(fullUrl);
+      setNotice('Tek kullanımlık davet bağlantısı üretildi.');
+    } catch (err: any) {
+      setError(err?.message || 'Davet üretilemedi.');
+    }
+  };
+
+  const handleCreateUnit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiRequest('/units', {
+        method: 'POST',
+        body: { name: newUnitName, officialEmail: newUnitEmail, description: newUnitDesc, isActive: true },
+      });
+      setNotice(`${newUnitName} oluşturuldu.`);
+      setCreateUnitOpen(false);
+      setNewUnitName('');
+      setNewUnitEmail('');
+      setNewUnitDesc('');
+      await onRefreshCore();
+    } catch (err: any) {
+      setError(err?.message || 'Birim oluşturulamadı.');
+    }
+  };
+
+  const handleConfirmDeleteUnit = async () => {
+    if (!deleteUnitTarget) return;
+    setError(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/units/${deleteUnitTarget.id}`, { method: 'DELETE' });
+      setNotice(res.message);
+      if (unitDrawerId === deleteUnitTarget.id) setUnitDrawerId(null);
+      if (directoryFilter.kind === 'unit' && directoryFilter.unitId === deleteUnitTarget.id) {
+        setDirectoryFilter({ kind: 'all' });
+      }
+      setDeleteUnitTarget(null);
+      await onRefreshCore();
+    } catch (err: any) {
+      setError(err?.message || 'Birim silinemedi.');
+      setDeleteUnitTarget(null);
+    }
+  };
+
+  // Unit Drawer mutations
+  const handleSaveUnitCoordinator = async () => {
+    if (!activeUnitForDrawer) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}/coordinator`, {
+        method: 'PUT',
+        body: { userId: coordCandidate ? Number(coordCandidate) : null },
+      });
+      setNotice('Koordinatör güncellendi.');
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Koordinatör atanamadı.');
+    }
+  };
+
+  const handleSaveUnitResponsible = async () => {
+    if (!activeUnitForDrawer) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}/responsible`, {
+        method: 'PUT',
+        body: { userId: respCandidate ? Number(respCandidate) : null, delegatedPermissions: permDraft },
+      });
+      setNotice('Birim sorumlusu güncellendi.');
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Birim sorumlusu atanamadı.');
+    }
+  };
+
+  const handleSaveDelegatedPerms = async () => {
+    if (!activeUnitForDrawer) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}/responsible/permissions`, {
+        method: 'PUT',
+        body: { delegatedPermissions: permDraft },
+      });
+      setNotice('Devredilen yetkiler kaydedildi.');
+      await onRefreshCore();
+    } catch (err: any) {
+      setError(err?.message || 'Yetkiler kaydedilemedi.');
+    }
+  };
+
+  const handleAddUnitMember = async () => {
+    if (!activeUnitForDrawer || !addMemberCandidate) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}/members`, {
+        method: 'POST',
+        body: { userId: Number(addMemberCandidate) },
+      });
+      setAddMemberCandidate('');
+      setNotice('Üye birime eklendi.');
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Üye eklenemedi.');
+    }
+  };
+
+  const handleRemoveUnitMember = async (memberId: number) => {
+    if (!activeUnitForDrawer) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}/members/${memberId}`, { method: 'DELETE' });
+      setNotice('Üye birimden çıkarıldı.');
+      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+    } catch (err: any) {
+      setError(err?.message || 'Üye çıkarılamadı.');
+    }
+  };
+
+  const handleUpdateUnitEmail = async () => {
+    if (!activeUnitForDrawer) return;
+    setError(null);
+    try {
+      await apiRequest(`/units/${activeUnitForDrawer.id}`, {
+        method: 'PATCH',
+        body: { officialEmail: unitEmailDraft.trim() },
+      });
+      setNotice('Birim e-posta adresi güncellendi.');
+      await onRefreshCore();
+    } catch (err: any) {
+      setError(err?.message || 'Birim güncellenemedi.');
+    }
+  };
+
+  const handleToggleUnitActive = async (unit: UnitRecord) => {
+    setError(null);
+    try {
+      await apiRequest(`/units/${unit.id}/toggle-active`, { method: 'PATCH' });
+      setNotice(`${unit.name} durumu değiştirildi.`);
+      await onRefreshCore();
+    } catch (err: any) {
+      setError(err?.message || 'Durum değiştirilemedi.');
+    }
+  };
+
+  const canManageActiveUnit =
+    activeUnitForDrawer &&
+    (isGAD ||
+      isSG ||
+      activeUnitForDrawer.coordinator?.userId === currentUser.id);
+
+  const filterBadgeLabel =
+    directoryFilter.kind === 'executive_board'
+      ? 'Yürütme Kurulu'
+      : directoryFilter.kind === 'advisory_board'
+        ? 'Bağımsız Danışma Kurulu'
+        : directoryFilter.kind === 'unit'
+          ? units.find((u) => u.id === directoryFilter.unitId)?.name.replace(' Koordinatörlüğü', '') || 'Birim'
+          : null;
 
   return (
-    <div className="space-y-6 cmp-page-enter">
-      <PageHeader
-        eyebrow="EKİP & YÖNETİM"
-        title="Ekip, Birimler ve Yetki Yönetimi"
-        subtitle="Koordinatörlükler, birim sorumluları, kişi hesapları ve rol yetkileri."
-        actions={
-          <div className="inline-flex p-1 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xs">
-            {[
-              { id: 'units', label: 'Birimler & Yetkiler', icon: Building2 },
-              { id: 'users', label: `Kişiler & Hesaplar (${users.length})`, icon: Users },
-              { id: 'history', label: 'Atama Geçmişi', icon: History },
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSection(t.id as any)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    section === t.id
-                      ? 'bg-[#004AC6] text-white shadow-xs'
-                      : 'text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        }
-      />
+    <div className="space-y-4 cmp-enter">
+      {/* Compact Header & Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">Ekip</h1>
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {managedUsers.filter((u) => u.isActive).length} aktif üye · {activeUnits.length} birim
+          </span>
+        </div>
 
-      {feedback && (
-        <div
-          role="status"
-          className={`p-3.5 text-xs rounded-2xl border flex items-center justify-between gap-3 cmp-enter ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-200'
-              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200'
-          }`}
-        >
-          <span>{feedback.text}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {canManageUsers && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateUserOpen(true);
+                  setError(null);
+                }}
+                className="h-8 px-3 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer cmp-interactive"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Yeni Kişi
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteModalOpen(true);
+                  setGeneratedInvite(null);
+                  setError(null);
+                }}
+                className="h-8 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer cmp-interactive"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Davet Bağlantısı
+              </button>
+            </>
+          )}
+          {isGAD && (
+            <button
+              type="button"
+              onClick={() => {
+                setCreateUnitOpen(true);
+                setError(null);
+              }}
+              className="h-8 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer cmp-interactive"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Yeni Birim
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs opacity-70 hover:opacity-100 cursor-pointer"
-            aria-label="Bildirimi kapat"
+            onClick={() => setHistoryOpen(true)}
+            className="h-8 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer cmp-interactive"
+            title="Atama geçmişi"
           >
-            ✕
+            <History className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Geçmiş</span>
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2 cmp-enter">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-emerald-700 hover:text-emerald-900 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2 cmp-enter">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="text-rose-600 hover:text-rose-900 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* TAB 1: UNITS & OFFICES */}
-      {section === 'units' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Dynamic Unit Registry Sidebar */}
-          <div className="lg:col-span-4 space-y-3">
-            <div className="flex items-center justify-between px-1">
-              <p className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
-                Birim Kayıt Defteri
+      {/* Governance Bodies + Units Overview — All Scannable Above the Fold */}
+      <section className="space-y-2.5">
+        {/* Top Compact Row: Executive Board + Independent Advisory Board */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              setDirectoryFilter((prev) =>
+                prev.kind === 'executive_board' ? { kind: 'all' } : { kind: 'executive_board' },
+              )
+            }
+            className={`text-left rounded-xl p-3 border transition-all flex items-center justify-between gap-3 cursor-pointer cmp-card-lift ${
+              directoryFilter.kind === 'executive_board'
+                ? 'bg-[#004AC6]/[0.06] border-[#004AC6] dark:bg-blue-950/40 dark:border-blue-500'
+                : 'bg-white dark:bg-[#111827] border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#004AC6] shrink-0" />
+                <span className="text-xs font-bold text-slate-900 dark:text-white">Yürütme Kurulu</span>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {executiveBoardMembers.length} üye
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                {executiveBoardMembers.length > 0
+                  ? executiveBoardMembers.map((m) => m.fullName).join(', ')
+                  : 'Genel Sanat Yönetmeni, Genel Sekreter ve Koordinatörler'}
               </p>
-              {isGAD && (
-                <button
-                  type="button"
-                  onClick={() => setShowNewUnit((v) => !v)}
-                  className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Yeni Birim
-                </button>
-              )}
             </div>
+            <span className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 shrink-0">
+              {directoryFilter.kind === 'executive_board' ? 'Seçili' : 'Listele'}
+            </span>
+          </button>
 
-            {showNewUnit && isGAD && (
-              <SurfaceCard className="p-4 space-y-2.5 text-xs cmp-enter">
-                <form onSubmit={handleCreateUnit} className="space-y-2.5">
-                  <p className="font-bold text-sm text-[#1A1C1C] dark:text-white">
-                    Yeni Koordinatörlük / Çalışma Grubu
-                  </p>
-                  <input
-                    type="text"
-                    required
-                    value={newUnitName}
-                    onChange={(e) => {
-                      setNewUnitName(e.target.value);
-                      setNewUnitSlug(
-                        e.target.value
-                          .toLowerCase()
-                          .replace(/ğ/g, 'g')
-                          .replace(/ü/g, 'u')
-                          .replace(/ş/g, 's')
-                          .replace(/ı/g, 'i')
-                          .replace(/ö/g, 'o')
-                          .replace(/ç/g, 'c')
-                          .replace(/[^a-z0-9]+/g, '-')
-                          .replace(/^-|-$/g, ''),
-                      );
-                    }}
-                    placeholder="Birim adı"
-                    className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={newUnitSlug}
-                    onChange={(e) => setNewUnitSlug(e.target.value)}
-                    placeholder="kisa-ad-slug"
-                    className="w-full px-3 py-2 font-mono bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                  />
-                  <input
-                    type="text"
-                    value={newUnitDesc}
-                    onChange={(e) => setNewUnitDesc(e.target.value)}
-                    placeholder="Birim kapsam açıklaması"
-                    className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                  />
-                  <input
-                    type="email"
-                    value={newUnitEmail}
-                    onChange={(e) => setNewUnitEmail(e.target.value)}
-                    placeholder="birim@cagdasmuzik.com (opsiyonel)"
-                    className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                  />
-                  <div className="flex justify-end gap-2 pt-1">
-                    <SecondaryButton className="h-8 px-3" onClick={() => setShowNewUnit(false)}>
-                      Vazgeç
-                    </SecondaryButton>
-                    <PrimaryButton className="h-8 px-3" type="submit">
-                      Oluştur
-                    </PrimaryButton>
-                  </div>
-                </form>
-              </SurfaceCard>
-            )}
+          <button
+            type="button"
+            onClick={() =>
+              setDirectoryFilter((prev) =>
+                prev.kind === 'advisory_board' ? { kind: 'all' } : { kind: 'advisory_board' },
+              )
+            }
+            className={`text-left rounded-xl p-3 border transition-all flex items-center justify-between gap-3 cursor-pointer cmp-card-lift ${
+              directoryFilter.kind === 'advisory_board'
+                ? 'bg-amber-50/70 border-amber-500 dark:bg-amber-950/35 dark:border-amber-500'
+                : 'bg-white dark:bg-[#111827] border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-900 dark:text-white">Bağımsız Danışma Kurulu</span>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {advisoryBoardMembers.length} üye
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                {advisoryBoardMembers.length > 0
+                  ? advisoryBoardMembers.map((m) => m.fullName).join(', ')
+                  : 'Danışma kurulu üyesi henüz eklenmedi'}
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 shrink-0">
+              {directoryFilter.kind === 'advisory_board' ? 'Seçili' : 'Listele'}
+            </span>
+          </button>
+        </div>
 
-            <SurfaceCard className="overflow-hidden divide-y divide-[#E8E8E8] dark:divide-slate-800">
-              {units.map((u) => {
-                const active = selectedUnit?.id === u.id;
-                return (
+        {/* Units Grid: Member/Coordinator/Responsible counts + Direct Unit Mail + Gear Drawer */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5 cmp-stagger">
+          {activeUnits.map((unit) => {
+            const isSelected = directoryFilter.kind === 'unit' && directoryFilter.unitId === unit.id;
+            const coordCount = unit.coordinator ? 1 : 0;
+            const respCount = unit.responsible ? 1 : 0;
+            return (
+              <div
+                key={unit.id}
+                className={`rounded-xl border p-3 transition-all flex flex-col justify-between gap-2 cmp-card-lift ${
+                  isSelected
+                    ? 'bg-[#004AC6]/[0.05] border-[#004AC6] dark:bg-blue-950/35 dark:border-blue-500'
+                    : 'bg-white dark:bg-[#111827] border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-1.5">
                   <button
-                    key={u.id}
                     type="button"
-                    onClick={() => setSelectedUnitId(u.id)}
-                    className={`w-full text-left p-4 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#004AC6]/[0.06] dark:bg-blue-500/15 ring-1 ring-inset ring-[#004AC6]/35'
-                        : 'hover:bg-[#F7F5F0] dark:hover:bg-slate-900/60'
-                    }`}
+                    onClick={() =>
+                      setDirectoryFilter((prev) =>
+                        prev.kind === 'unit' && prev.unitId === unit.id ? { kind: 'all' } : { kind: 'unit', unitId: unit.id },
+                      )
+                    }
+                    className="text-left min-w-0 flex-1 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white leading-snug">
-                        {u.name}
-                      </p>
-                      <StatusBadge tone={u.isActive ? 'emerald' : 'neutral'} label={u.isActive ? 'Aktif' : 'Pasif'} />
-                    </div>
-                    <p className="text-[11px] text-[#434655] dark:text-slate-400 mt-1.5 font-mono truncate">
-                      {u.coordinator?.userName ? `Koord: ${u.coordinator.userName}` : 'Koordinatör atanmadı'} ·{' '}
-                      {u.memberCount} üye
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {unit.name.replace(' Koordinatörlüğü', '')}
+                    </p>
+                    <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {unit.memberCount} üye · {coordCount} koord · {respCount} sorumlu
                     </p>
                   </button>
-                );
-              })}
-            </SurfaceCard>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {unit.officialEmail && (
+                      <button
+                        type="button"
+                        onClick={() => handleMailAction(unit.officialEmail, unit.name)}
+                        title={`${unit.name} e-posta: ${unit.officialEmail}`}
+                        aria-label={`${unit.name} birimine e-posta gönder`}
+                        className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#004AC6] hover:border-[#004AC6]/50 hover:bg-blue-50/50 dark:hover:bg-blue-950/40 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {(isExec || unit.coordinator?.userId === currentUser.id) && (
+                      <button
+                        type="button"
+                        onClick={() => setUnitDrawerId(unit.id)}
+                        title="Birim ayarları ve devredilen yetkiler"
+                        aria-label={`${unit.name} ayarları`}
+                        className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5 text-[11px]">
+                  <p className="truncate text-slate-700 dark:text-slate-300">
+                    <span className="text-slate-400">Koord:</span>{' '}
+                    {unit.coordinator?.userName || <span className="italic text-slate-400">Atanmadı</span>}
+                  </p>
+                  <p className="truncate text-slate-600 dark:text-slate-400">
+                    <span className="text-slate-400">Sorumlu:</span>{' '}
+                    {unit.responsible?.userName || <span className="italic text-slate-400">—</span>}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Passive / Future Template Units (compact inline pills if any) */}
+        {isGAD && passiveUnits.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+            <span className="font-medium">Pasif / Şablon:</span>
+            {passiveUnits.map((u) => (
+              <button
+                key={u.id}
+                type="button"
+                onClick={() => setUnitDrawerId(u.id)}
+                className="px-2 py-0.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#004AC6] hover:text-[#004AC6] transition-colors cursor-pointer"
+              >
+                {u.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* People Directory Filter Row */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+            <div className="relative flex-1 max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Üye ara..."
+                className="w-full h-8 pl-8 pr-3 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#004AC6]"
+              />
+            </div>
+
+            {filterBadgeLabel && (
+              <button
+                type="button"
+                onClick={() => setDirectoryFilter({ kind: 'all' })}
+                className="h-8 px-2.5 rounded-xl bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>{filterBadgeLabel}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
-          {/* Selected Unit Governance Panel */}
-          {selectedUnit && (
-            <div className="lg:col-span-8 space-y-5">
-              <SurfaceCard className="p-6">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#E8E8E8] dark:border-slate-800">
+          {canManageUsers && (
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-xl text-xs">
+              {(
+                [
+                  { id: 'active', label: 'Aktif' },
+                  { id: 'frozen', label: 'Dondurulan' },
+                  { id: 'archived', label: 'Arşiv' },
+                  { id: 'all', label: 'Tümü' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                    statusFilter === tab.id
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Visual Person Cards Grid with LinkedIn, Phone, WhatsApp, Mail + Management Controls */}
+        {filteredUsers.length === 0 ? (
+          <div className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-10 text-center text-xs text-slate-500">
+            Bu filtrede üye bulunamadı.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 cmp-stagger">
+            {filteredUsers.map((person) => {
+              const userUnits = units.filter(
+                (u) =>
+                  u.memberIds.includes(person.id) ||
+                  u.coordinator?.userId === person.id ||
+                  u.responsible?.userId === person.id,
+              );
+              const safeLinkedin = person.linkedinUrl ? sanitizeLinkedinUrl(person.linkedinUrl) : '';
+              const waUrl = person.phone ? formatWhatsAppUrl(person.phone) : '';
+              const status: AccountStatus = person.accountStatus || (person.isActive ? 'active' : 'archived');
+              const editable = canModifyTarget(person);
+              const isCoord = units.some((u) => u.coordinator?.userId === person.id);
+              const isResp = units.some((u) => u.responsible?.userId === person.id);
+
+              return (
+                <div
+                  key={person.id}
+                  className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 p-3.5 flex flex-col justify-between gap-3 cmp-card-lift"
+                >
                   <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#F3F3F3] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
-                        {selectedUnit.slug}
-                      </span>
-                      <span className="font-mono text-[11px] text-[#434655] dark:text-slate-400">
-                        {selectedUnit.officialEmail || 'Resmî e-posta yapılandırılmadı'}
-                      </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <UserAvatar
+                          fullName={person.fullName}
+                          size="md"
+                          tone={
+                            person.globalRole === 'general_artistic_director' || person.globalRole === 'secretary_general'
+                              ? 'navy'
+                              : 'blue'
+                          }
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{person.fullName}</p>
+                          <div className="mt-0.5">
+                            <RoleBadge
+                              globalRole={person.globalRole}
+                              isCoordinator={isCoord && person.globalRole === 'member'}
+                              isResponsible={!isCoord && isResp && person.globalRole === 'member'}
+                              roleLabel={
+                                person.globalRole === 'member' && isCoord
+                                  ? 'Birim Koordinatörü'
+                                  : person.globalRole === 'member' && isResp
+                                    ? 'Birim Sorumlusu'
+                                    : undefined
+                              }
+                              size="xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {editable && (
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(person)}
+                          title="Kişiyi ve hesabı yönet"
+                          aria-label={`${person.fullName} hesabını düzenle`}
+                          className="h-7 w-7 rounded-lg text-slate-400 hover:text-[#004AC6] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
-                    <h2 className="font-bold text-xl tracking-tight text-[#1A1C1C] dark:text-white mt-2">
-                      {selectedUnit.name}
-                    </h2>
-                    <p className="text-xs text-[#434655] dark:text-slate-400 mt-1 leading-relaxed">
-                      {selectedUnit.description}
-                    </p>
+
+                    {person.title &&
+                      person.title.trim().toLocaleLowerCase('tr-TR') !==
+                        (person.globalRole === 'member' && isCoord
+                          ? 'birim koordinatörü'
+                          : person.globalRole === 'member' && isResp
+                            ? 'birim sorumlusu'
+                            : GLOBAL_ROLE_LABELS[person.globalRole].toLocaleLowerCase('tr-TR')) && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-2">{person.title}</p>
+                      )}
+
+                    {/* Unit memberships + non-active status */}
+                    <div className="flex flex-wrap items-center gap-1 mt-2 min-h-[20px]">
+                      {status === 'frozen' && (
+                        <span className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 rounded-md">
+                          Donduruldu
+                        </span>
+                      )}
+                      {status === 'archived' && (
+                        <span className="text-[10.5px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 rounded-md">
+                          Arşiv
+                        </span>
+                      )}
+                      {userUnits.slice(0, 3).map((u) => {
+                        const roleTag =
+                          u.coordinator?.userId === person.id
+                            ? ' (K)'
+                            : u.responsible?.userId === person.id
+                              ? ' (S)'
+                              : '';
+                        return (
+                          <span
+                            key={u.id}
+                            className="text-[10.5px] text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded-md truncate max-w-[140px]"
+                          >
+                            {u.name.replace(' Koordinatörlüğü', '')}
+                            {roleTag}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
-                  {isGAD && (
-                    <SecondaryButton className="h-8 px-3" onClick={() => void handleToggleUnitActive(selectedUnit.id)}>
-                      {selectedUnit.isActive ? 'Pasife Al' : 'Birimi Etkinleştir'}
-                    </SecondaryButton>
+
+                  {/* Direct 1-Click Contact Row: LinkedIn, Phone, WhatsApp, Mail */}
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {safeLinkedin && (
+                        <a
+                          href={safeLinkedin}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="LinkedIn profili"
+                          aria-label={`${person.fullName} LinkedIn`}
+                          className="h-7 w-7 rounded-lg bg-[#0A66C2]/10 text-[#0A66C2] hover:bg-[#0A66C2] hover:text-white flex items-center justify-center transition-colors"
+                        >
+                          <LinkedInIcon className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {person.phone && (
+                        <a
+                          href={`tel:${person.phone.replace(/\s+/g, '')}`}
+                          title={`Ara: ${person.phone}`}
+                          aria-label={`${person.fullName} telefon`}
+                          className="h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-900 hover:text-white dark:hover:bg-white dark:hover:text-slate-900 flex items-center justify-center transition-colors"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {waUrl && (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="WhatsApp ile mesaj gönder"
+                          aria-label={`${person.fullName} WhatsApp`}
+                          className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white flex items-center justify-center transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {person.email && (
+                        <button
+                          type="button"
+                          onClick={() => handleMailAction(person.email)}
+                          title={`E-posta: ${person.email}`}
+                          aria-label={`${person.fullName} e-posta gönder`}
+                          className="h-7 w-7 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#004AC6] dark:text-blue-400 hover:bg-[#004AC6] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {person.email && (
+                      <span className="text-[10.5px] text-slate-400 truncate max-w-[120px]" title={person.email}>
+                        {person.email}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* UNIT MANAGEMENT & DELEGATED PERMISSIONS GEAR DRAWER (Portaled z-[60]) */}
+      {/* ===================================================================== */}
+      {activeUnitForDrawer &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex justify-end"
+            onClick={() => setUnitDrawerId(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${activeUnitForDrawer.name} Yönetimi`}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg h-full bg-white dark:bg-[#0F172A] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col cmp-drawer-right"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                    {activeUnitForDrawer.name}
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">{activeUnitForDrawer.officialEmail || 'E-posta tanımlı değil'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnitDrawerId(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                {/* Official Email + Status */}
+                {isGAD && (
+                  <div className="space-y-2">
+                    <label className="block font-semibold text-slate-800 dark:text-slate-200">Resmi Birim E-postası</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="email"
+                        value={unitEmailDraft}
+                        onChange={(e) => setUnitEmailDraft(e.target.value)}
+                        placeholder="birim@cagdasmuzik.com"
+                        className="flex-1 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleUpdateUnitEmail()}
+                        className="h-9 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                      >
+                        Kaydet
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Coordinator Assignment */}
+                {isGAD && activeUnitForDrawer.isActive && (
+                  <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <label className="block font-semibold text-slate-800 dark:text-slate-200">Birim Koordinatörü</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={coordCandidate}
+                        onChange={(e) => setCoordCandidate(e.target.value)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      >
+                        <option value="">Koordinatör atanmadı</option>
+                        {managedUsers
+                          .filter((u) => u.isActive)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveUnitCoordinator()}
+                        className="h-9 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                      >
+                        Ata
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Unit Responsible + Delegated Permissions */}
+                {canManageActiveUnit && activeUnitForDrawer.isActive && (
+                  <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <label className="block font-semibold text-slate-800 dark:text-slate-200">Birim Sorumlusu</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={respCandidate}
+                        onChange={(e) => setRespCandidate(e.target.value)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      >
+                        <option value="">Birim sorumlusu atanmadı</option>
+                        {managedUsers
+                          .filter((u) => u.isActive)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveUnitResponsible()}
+                        className="h-9 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                      >
+                        Ata
+                      </button>
+                    </div>
+
+                    {activeUnitForDrawer.responsible && (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            Devredilen Yetkiler ({permDraft.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveDelegatedPerms()}
+                            className="h-7 px-3 rounded-lg bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                          >
+                            Yetkileri Kaydet
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {ALL_DELEGATED_PERMISSIONS.map((perm) => {
+                            const checked = permDraft.includes(perm.key);
+                            return (
+                              <label
+                                key={perm.key}
+                                className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setPermDraft((prev) =>
+                                      prev.includes(perm.key)
+                                        ? prev.filter((k) => k !== perm.key)
+                                        : [...prev, perm.key],
+                                    )
+                                  }
+                                  className="rounded border-slate-300 text-[#004AC6]"
+                                />
+                                <span className="text-[11px] text-slate-700 dark:text-slate-300">{perm.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Unit Members */}
+                <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <span className="block font-semibold text-slate-800 dark:text-slate-200">
+                    Birim Üyeleri ({activeUnitForDrawer.memberIds.length})
+                  </span>
+                  {canManageActiveUnit && (
+                    <div className="flex gap-2">
+                      <select
+                        value={addMemberCandidate}
+                        onChange={(e) => setAddMemberCandidate(e.target.value)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      >
+                        <option value="">Üye seç ve ekle...</option>
+                        {managedUsers
+                          .filter((u) => u.isActive && !activeUnitForDrawer.memberIds.includes(u.id))
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!addMemberCandidate}
+                        onClick={() => void handleAddUnitMember()}
+                        className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        Ekle
+                      </button>
+                    </div>
                   )}
-                </div>
-
-                {/* Office Holders (Coordinator & Unit Responsible) */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
-                  <div className="p-4 rounded-2xl bg-[#F9F9F9] dark:bg-slate-900/70 border border-[#E8E8E8] dark:border-slate-800 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold uppercase tracking-wider text-[#1A1C1C] dark:text-white">
-                          Birim Koordinatörü
-                        </p>
-                        <StatusBadge tone="blue" label="Tekil Makam" />
-                      </div>
-                      <p className="text-xs text-[#434655] dark:text-slate-400 mt-2 leading-relaxed">
-                        Yalnızca Genel Sanat Yönetmeni atar. Bir kişi aynı anda yalnızca bir birimin aktif koordinatörü olabilir.
-                      </p>
-                    </div>
-                    <select
-                      aria-label="Birim Koordinatörü seçimi"
-                      disabled={!isGAD || !selectedUnit.isActive}
-                      value={selectedUnit.coordinator?.userId ?? ''}
-                      onChange={(e) => void handleAssignCoordinator(e.target.value)}
-                      className="mt-3.5 w-full px-3 py-2 text-xs bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white disabled:opacity-60"
-                    >
-                      <option value="">— Atanmamış —</option>
-                      {users.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.fullName} {u.email ? `(${u.email})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-[#F9F9F9] dark:bg-slate-900/70 border border-[#E8E8E8] dark:border-slate-800 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold uppercase tracking-wider text-[#1A1C1C] dark:text-white">
-                          Birim Sorumlusu
-                        </p>
-                        <StatusBadge tone="amber" label="Çoklu Birim" />
-                      </div>
-                      <p className="text-xs text-[#434655] dark:text-slate-400 mt-2 leading-relaxed">
-                        İlgili Birim Koordinatörü veya Genel Sanat Yönetmeni tarafından devredilen yetkilerle atanır.
-                      </p>
-                    </div>
-                    <select
-                      aria-label="Birim Sorumlusu seçimi"
-                      disabled={!canManageResponsible || !selectedUnit.isActive}
-                      value={selectedUnit.responsible?.userId ?? ''}
-                      onChange={(e) => void handleAssignResponsible(e.target.value)}
-                      className="mt-3.5 w-full px-3 py-2 text-xs bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white disabled:opacity-60"
-                    >
-                      <option value="">— Atanmamış —</option>
-                      {users.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.fullName} {u.email ? `(${u.email})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Delegated Permission Matrix */}
-                <div className="mt-6 pt-5 border-t border-[#E8E8E8] dark:border-slate-800">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2">
-                      <Shield className="w-4 h-4 text-[#004AC6] dark:text-blue-400" />
-                      <h3 className="text-sm font-bold text-[#1A1C1C] dark:text-white">
-                        Birim Sorumlusu Devredilen Yetki Matrisi
-                      </h3>
-                    </div>
-                    <span className="text-[11px] font-mono text-[#434655] dark:text-slate-400">
-                      {selectedUnit.responsible
-                        ? `${selectedUnit.responsible.delegatedPermissions?.length ?? 0} / ${ALL_DELEGATED_PERMISSIONS.length} yetki`
-                        : 'Önce birim sorumlusu atayın'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    {ALL_DELEGATED_PERMISSIONS.map((perm) => {
-                      const checked = Boolean(selectedUnit.responsible?.delegatedPermissions?.includes(perm.key));
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeUnitForDrawer.memberIds.map((mid) => {
+                      const m = managedUsers.find((u) => u.id === mid);
+                      if (!m) return null;
                       return (
-                        <label
-                          key={perm.key}
-                          className={`flex items-center gap-3 p-3 border rounded-xl transition-colors ${
-                            checked
-                              ? 'border-[#004AC6]/35 bg-[#004AC6]/[0.04] dark:bg-blue-500/10'
-                              : 'border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9]/50 dark:bg-slate-900/40'
-                          } ${
-                            canManageResponsible && selectedUnit.responsible
-                              ? 'cursor-pointer hover:border-[#004AC6]/50'
-                              : 'opacity-65'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={!canManageResponsible || !selectedUnit.responsible}
-                            checked={checked}
-                            onChange={() => void handleTogglePermission(perm.key)}
-                            className="w-4 h-4 rounded accent-[#004AC6]"
-                          />
-                          <div>
-                            <p className="font-semibold text-[#1A1C1C] dark:text-white">{perm.label}</p>
-                            <p className="text-[10px] font-mono text-[#434655] dark:text-slate-400">{perm.group}</p>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Multi-unit Membership Selector */}
-                <div className="mt-6 pt-5 border-t border-[#E8E8E8] dark:border-slate-800">
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-sm font-bold text-[#1A1C1C] dark:text-white">
-                      Birim Üyeleri (Çoklu Birim Üyeliği Desteklenir)
-                    </h3>
-                    <span className="text-xs font-mono text-[#434655] dark:text-slate-400">
-                      {selectedUnit.memberIds.length} aktif üye
-                    </span>
-                  </div>
-                  <div className="rounded-2xl border border-[#E8E8E8] dark:border-slate-800 divide-y divide-[#E8E8E8] dark:divide-slate-800 overflow-hidden max-h-[360px] overflow-y-auto">
-                    {users.map((u) => {
-                      const isMember = selectedUnit.memberIds.includes(u.id);
-                      return (
-                        <div
-                          key={u.id}
-                          className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-[#F9F9F9] dark:hover:bg-slate-900/50 transition-colors"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <UserAvatar fullName={u.fullName} size="sm" />
-                            <div className="min-w-0">
-                              <p className="font-semibold text-[#1A1C1C] dark:text-white truncate">{u.fullName}</p>
-                              <p className="text-[11px] text-[#434655] dark:text-slate-400 truncate">
-                                {u.email || '—'} · {GLOBAL_ROLE_LABELS[u.globalRole]}
-                              </p>
-                            </div>
-                          </div>
-                          {(canManageResponsible || currentUser.globalRole === 'secretary_general') && (
+                        <div key={mid} className="py-2 flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800 dark:text-slate-200">{m.fullName}</span>
+                          {canManageActiveUnit && (
                             <button
                               type="button"
-                              onClick={() => void handleToggleMember(u.id, isMember)}
-                              className={`px-3 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
-                                isMember
-                                  ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100'
-                                  : 'border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F3F3] dark:hover:bg-slate-800'
-                              }`}
+                              onClick={() => void handleRemoveUnitMember(mid)}
+                              className="text-[11px] text-rose-600 hover:underline cursor-pointer"
                             >
-                              {isMember ? 'Üyelikten Çıkar' : 'Birime Ekle'}
+                              Çıkar
                             </button>
                           )}
                         </div>
@@ -868,823 +1294,695 @@ export function GovernanceWorkspace({
                     })}
                   </div>
                 </div>
-              </SurfaceCard>
+
+                {/* Danger / Lifecycle Zone */}
+                {isGAD && (
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleUnitActive(activeUnitForDrawer)}
+                      className="h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                    >
+                      {activeUnitForDrawer.isActive ? 'Pasife Al' : 'Aktifleştir'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteUnitTarget(activeUnitForDrawer)}
+                      className="h-8 px-3 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Birimi Sil
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
-      {/* TAB 2: USERS, DIRECT CREATE / DELETE & INVITATIONS */}
-      {section === 'users' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Panel: Create User or Send Invitation */}
-          {canManageAccounts && (
-            <SurfaceCard className="lg:col-span-5 p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E8E8E8] dark:border-slate-800">
-                <div>
-                  <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">
-                    Yeni Kullanıcı & Davet İşlemleri
-                  </h2>
-                  <p className="text-[11px] text-[#434655] dark:text-slate-400 mt-0.5">
-                    Tüm hesap oluşturma ve silme işlemleri otomatik denetim kaydına yazılır.
-                  </p>
+      {/* ===================================================================== */}
+      {/* USER EDIT, PASSWORD RESET & LIFECYCLE DRAWER (Portaled z-[60])       */}
+      {/* ===================================================================== */}
+      {editingUser &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex justify-end"
+            onClick={() => setEditingUser(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${editingUser.fullName} Hesap Yönetimi`}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg h-full bg-white dark:bg-[#0F172A] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col cmp-drawer-right"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">{editingUser.fullName}</h2>
+                  <p className="text-xs text-slate-500 truncate">{editingUser.email}</p>
                 </div>
-              </div>
-
-              <div className="p-1 rounded-xl bg-[#F3F3F3] dark:bg-slate-900 flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setUserSubMode('direct')}
-                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    userSubMode === 'direct'
-                      ? 'bg-white dark:bg-[#161B22] text-[#004AC6] dark:text-blue-400 shadow-2xs'
-                      : 'text-[#434655] dark:text-slate-400'
-                  }`}
+                  onClick={() => setEditingUser(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  <UserPlus className="w-3.5 h-3.5" /> Doğrudan Hesap Aç
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUserSubMode('invite')}
-                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    userSubMode === 'invite'
-                      ? 'bg-white dark:bg-[#161B22] text-[#004AC6] dark:text-blue-400 shadow-2xs'
-                      : 'text-[#434655] dark:text-slate-400'
-                  }`}
-                >
-                  <KeyRound className="w-3.5 h-3.5" /> Davet Bağlantısı Üret
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {userSubMode === 'direct' ? (
-                <form onSubmit={handleCreateDirectUser} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">Ad Soyad</label>
-                    <input
-                      type="text"
-                      required
-                      value={newFullName}
-                      onChange={(e) => setNewFullName(e.target.value)}
-                      placeholder="Örn: Deniz Aydın"
-                      className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                      Kurumsal E-posta
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="ad.soyad@cagdasmuzik.com"
-                      className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                    />
-                  </div>
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                <form onSubmit={handleSaveEditUser} className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                        Başlangıç Parolası (min. 8)
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={8}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="En az 8 karakter"
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                        Kurumsal Unvan
-                      </label>
-                      <input
-                        type="text"
-                        value={newTitle}
-                        onChange={(e) => setNewTitle(e.target.value)}
-                        placeholder="Örn: Proje Uzmanı"
-                        className="w-full px-3 py-2 bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                      Telefon (Opsiyonel)
-                    </label>
-                    <input
-                      type="tel"
-                      value={newPhone}
-                      onChange={(e) => setNewPhone(e.target.value)}
-                      placeholder="+90 5XX XXX XX XX"
-                      className="w-full px-3 py-2 bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">Kurumsal Rol</label>
-                    <select
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as GlobalRole)}
-                      className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                    >
-                      <option value="member">Kurumsal Üye</option>
-                      {isGAD && <option value="secretary_general">Genel Sekreter</option>}
-                      {isGAD && <option value="general_artistic_director">Genel Sanat Yönetmeni</option>}
-                      <option value="ensemble_only">Ensemble Consensus Üyesi (Müzisyen)</option>
-                      <option value="advisory_board">Danışma Kurulu Üyesi</option>
-                      <option value="external_collaborator">Dış Sanatçı / İşbirlikçi</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1.5">
-                      Başlangıç Koordinatörlükleri (Çoklu Seçim)
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {activeUnits.map((u) => {
-                        const checked = newUnitIds.includes(u.id);
-                        return (
-                          <label
-                            key={u.id}
-                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border cursor-pointer transition-colors ${
-                              checked
-                                ? 'border-[#004AC6]/40 bg-[#004AC6]/[0.06] text-[#004AC6] dark:text-blue-300'
-                                : 'border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9] dark:bg-slate-900 text-[#434655] dark:text-slate-300'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setNewUnitIds((prev) =>
-                                  prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id],
-                                )
-                              }
-                              className="accent-[#004AC6]"
-                            />
-                            <span className="truncate">{u.name.replace(' Koordinatörlüğü', '')}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <PrimaryButton type="submit" disabled={creatingUser} className="w-full justify-center">
-                    {creatingUser ? 'Oluşturuluyor...' : 'Kullanıcı Hesabını Oluştur'}
-                  </PrimaryButton>
-                </form>
-              ) : (
-                <div className="space-y-3">
-                  <form onSubmit={handleCreateInvitation} className="space-y-3 text-xs">
-                    <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">Ad Soyad</label>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Ad Soyad</label>
                       <input
                         type="text"
                         required
-                        value={invName}
-                        onChange={(e) => setInvName(e.target.value)}
-                        placeholder="Davet edilen kişi"
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">E-posta Adresi</label>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">E-posta</label>
                       <input
                         type="email"
                         required
-                        value={invEmail}
-                        onChange={(e) => setInvEmail(e.target.value)}
-                        placeholder="kisi@cagdasmuzik.com"
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                        value={editEmail}
+                        onChange={(e) => setEditEmail(e.target.value)}
+                        className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Telefon</label>
+                      <input
+                        type="tel"
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        placeholder="+90 5xx xxx xx xx"
+                        className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">Kurumsal Rol</label>
-                      <select
-                        value={invRole}
-                        onChange={(e) => setInvRole(e.target.value as GlobalRole)}
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                      >
-                        <option value="member">Kurumsal Üye</option>
-                        {isGAD && <option value="secretary_general">Genel Sekreter</option>}
-                        <option value="ensemble_only">Ensemble Consensus Üyesi</option>
-                        <option value="advisory_board">Danışma Kurulu Üyesi</option>
-                        <option value="external_collaborator">Dış Sanatçı / İşbirlikçi</option>
-                      </select>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Unvan</label>
+                      <input
+                        type="text"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        placeholder="Örn. İletişim Uzmanı"
+                        className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">LinkedIn Profili</label>
+                    <input
+                      type="url"
+                      value={editLinkedin}
+                      onChange={(e) => setEditLinkedin(e.target.value)}
+                      placeholder="https://linkedin.com/in/kullanici"
+                      className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  {isGAD && (
                     <div>
-                      <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                        Başlangıç Birimi (Opsiyonel)
-                      </label>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Kurumsal Rol</label>
                       <select
-                        value={invUnitId}
-                        onChange={(e) => setInvUnitId(e.target.value)}
-                        className="w-full px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
+                        value={editRole}
+                        onChange={(e) => setEditRole(e.target.value as GlobalRole)}
+                        className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                       >
-                        <option value="">Birim seçilmedi</option>
-                        {activeUnits.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name}
+                        {(Object.keys(GLOBAL_ROLE_LABELS) as GlobalRole[]).map((role) => (
+                          <option key={role} value={role}>
+                            {GLOBAL_ROLE_LABELS[role]}
                           </option>
                         ))}
                       </select>
                     </div>
-                    <PrimaryButton type="submit" className="w-full justify-center">
-                      7 Günlük Davet Bağlantısı Üret
-                    </PrimaryButton>
-                  </form>
+                  )}
 
-                  {generatedLink && (
-                    <div className="p-3.5 bg-blue-50/70 dark:bg-blue-950/40 border border-[#004AC6]/30 rounded-xl space-y-2 cmp-enter">
-                      <p className="text-[11px] font-mono font-semibold uppercase text-[#004AC6] dark:text-blue-300">
-                        Paylaşılabilir Tek Kullanımlık Davet Bağlantısı
-                      </p>
-                      <p className="text-xs font-mono break-all select-all text-[#1A1C1C] dark:text-slate-100">
-                        {generatedLink}
-                      </p>
-                      <SecondaryButton
-                        className="h-8 px-3"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(generatedLink);
-                          setCopied(true);
-                          setTimeout(() => setCopied(false), 1800);
-                        }}
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Birim Üyelikleri</label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeUnits.map((u) => {
+                        const checked = editUnitIds.includes(u.id);
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() =>
+                              setEditUnitIds((prev) =>
+                                prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                              checked
+                                ? 'bg-[#004AC6] border-[#004AC6] text-white'
+                                : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {u.name.replace(' Koordinatörlüğü', '')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingUser}
+                      className="h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingUser ? 'Kaydediliyor...' : 'Bilgileri Kaydet'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Password Reset & Link Delivery */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#004AC6]" /> Parola & Güvenlik
+                  </p>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSendResetLink(editingUser.id)}
+                      className="h-8 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-[#004AC6] dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" /> Sıfırlama Bağlantısı Gönder / Üret
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeSessions(editingUser.id)}
+                      className="h-8 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" /> Oturumları Kapat
+                    </button>
+                  </div>
+
+                  {generatedResetLink && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                      <code className="text-[11px] text-slate-700 dark:text-slate-300 truncate">{generatedResetLink}</code>
+                      <button
+                        type="button"
+                        onClick={() => void copyToClipboard(generatedResetLink)}
+                        className="h-7 px-2.5 rounded-lg bg-[#004AC6] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                       >
-                        {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copied ? 'Kopyalandı' : 'Bağlantıyı Kopyala'}</span>
-                      </SecondaryButton>
+                        {copiedText === generatedResetLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        Kopyala
+                      </button>
                     </div>
                   )}
-                </div>
-              )}
-            </SurfaceCard>
-          )}
 
-          {/* Right Panel: Directory, Lifecycle & Inline Profile Editing */}
-          <div className={`${canManageAccounts ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-5`}>
-            {resetPreviewNotice && (
-              <div className="p-4 rounded-2xl border border-[#004AC6]/35 bg-[#EFF6FF] dark:bg-blue-950/40 text-xs space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-bold text-[#004AC6] dark:text-blue-300">
-                    {resetPreviewNotice.fullName} için Tek Kullanımlık Parola Sıfırlama Kodu (Geliştirme Önizlemesi)
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setResetPreviewNotice(null)}
-                    className="p-1 rounded-lg text-[#434655] hover:text-[#1A1C1C] cursor-pointer"
-                    aria-label="Kapat"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={directResetPassword}
+                      onChange={(e) => setDirectResetPassword(e.target.value)}
+                      placeholder="Doğrudan yeni geçici parola (min 8 karakter)"
+                      className="flex-1 h-8 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDirectResetPassword(generateStrongPassword())}
+                      title="Güçlü parola üret"
+                      className="h-8 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={directResetPassword.length < 8}
+                      onClick={() => void handleDirectPasswordReset(editingUser.id)}
+                      className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Yenile
+                    </button>
+                  </div>
                 </div>
-                <p className="font-mono break-all select-all text-[#1A1C1C] dark:text-slate-100 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-[#BFDBFE] dark:border-blue-900">
-                  {resetPreviewNotice.token}
-                </p>
+
+                {/* Account Lifecycle: Freeze / Reactivate / Delete */}
+                {editingUser.id !== currentUser.id && (
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {(editingUser.accountStatus === 'frozen' || (!editingUser.isActive && editingUser.accountStatus !== 'archived')) ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleStatusChange(editingUser, 'reactivate')}
+                          className="h-8 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <PlayCircle className="w-3.5 h-3.5" /> Erişimi Aç
+                        </button>
+                      ) : editingUser.accountStatus === 'archived' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleStatusChange(editingUser, 'restore')}
+                          className="h-8 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <PlayCircle className="w-3.5 h-3.5" /> Geri Yükle
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStatusChange(editingUser, 'freeze')}
+                          className="h-8 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Snowflake className="w-3.5 h-3.5" /> Dondur / Erişimi Kes
+                        </button>
+                      )}
+                    </div>
+
+                    {editingUser.isActive && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteUserTarget(editingUser)}
+                        className="h-8 px-3 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Hesabı Sil
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
+          </div>,
+          document.body,
+        )}
 
-            <SurfaceCard className="p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* ===================================================================== */}
+      {/* CREATE USER MODAL (Portaled z-[60])                                   */}
+      {/* ===================================================================== */}
+      {createUserOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setCreateUserOpen(false)}
+          >
+            <form
+              onSubmit={handleCreateUser}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-3.5 text-xs cmp-modal-enter"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Yeni Kişi Ekle</h2>
+                <button type="button" onClick={() => setCreateUserOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">
-                    Kayıtlı Kurumsal Kullanıcılar ({filteredUsers.length})
-                  </h2>
-                  <p className="text-xs text-[#434655] dark:text-slate-400">
-                    Genel Sanat Yönetmeni, Genel Sekreter ve İK yetkilileri hesap oluşturabilir, dondurabilir ve arşivleyebilir.
-                  </p>
-                </div>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Ad Soyad *</label>
                   <input
                     type="text"
-                    value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Ad, e-posta veya telefon ara..."
-                    className="pl-8 pr-3 py-2 text-xs w-full sm:w-56 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                    required
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">E-posta *</label>
+                  <input
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
 
-              {canManageAccounts && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#E5E1D8] dark:border-slate-800">
-                  {(
-                    [
-                      { id: 'active', label: 'Aktif' },
-                      { id: 'frozen', label: 'Dondurulmuş' },
-                      { id: 'archived', label: 'Ayrılanlar' },
-                      { id: 'all', label: 'Tümü' },
-                    ] as const
-                  ).map((tab) => (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Geçici Parola *</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Min 8 karakter"
+                      className="flex-1 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
                     <button
-                      key={tab.id}
                       type="button"
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                        statusFilter === tab.id
-                          ? 'bg-[#004AC6] text-white'
-                          : 'bg-[#F7F5F0] dark:bg-slate-900 text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800'
-                      }`}
+                      onClick={() => setNewPassword(generateStrongPassword())}
+                      title="Otomatik parola üret"
+                      className="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                     >
-                      {tab.label}
+                      <RefreshCw className="w-3.5 h-3.5" />
                     </button>
-                  ))}
-                  {loadingDirectory && (
-                    <span className="ml-auto text-[11px] font-mono text-[#434655] dark:text-slate-400">
-                      Yükleniyor...
-                    </span>
-                  )}
+                  </div>
                 </div>
-              )}
-
-              {filteredUsers.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#434655] dark:text-slate-400">
-                  Seçili filtrede eşleşen kullanıcı hesabı bulunamadı.
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Rol</label>
+                  <select
+                    value={newGlobalRole}
+                    onChange={(e) => setNewGlobalRole(e.target.value as GlobalRole)}
+                    className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  >
+                    {(Object.keys(GLOBAL_ROLE_LABELS) as GlobalRole[])
+                      .filter((r) => isGAD || (r !== 'general_artistic_director' && r !== 'secretary_general'))
+                      .map((r) => (
+                        <option key={r} value={r}>
+                          {GLOBAL_ROLE_LABELS[r]}
+                        </option>
+                      ))}
+                  </select>
                 </div>
-              ) : (
-                <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
-                  {filteredUsers.map((u) => {
-                    const rowStatus = u.accountStatus || (u.isActive ? 'active' : 'archived');
-                    const canManage = canManageRow(u);
-                    const canEdit = canEditRow(u);
-                    const isEditing = editingUserId === u.id;
-                    const isBusy = busyUserId === u.id;
+              </div>
 
-                    // Prefer unitBadges derived from units; for archived/frozen or explicit unitIds fallback nicely
-                    const unitBadges = getUserUnitBadges(u.id);
-                    const fallbackUnitLabels =
-                      unitBadges.length === 0 && Array.isArray(u.unitIds) && u.unitIds.length > 0
-                        ? u.unitIds
-                            .map((uid) => units.find((un) => un.id === uid)?.name.replace(' Koordinatörlüğü', ''))
-                            .filter(Boolean)
-                            .map((label) => ({ label: String(label), kind: 'member' as const }))
-                        : unitBadges;
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Telefon</label>
+                  <input
+                    type="tel"
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    placeholder="+90 5xx xxx xx xx"
+                    className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Unvan</label>
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="Örn. Proje Uzmanı"
+                    className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
 
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">LinkedIn (İsteğe bağlı)</label>
+                <input
+                  type="url"
+                  value={newLinkedin}
+                  onChange={(e) => setNewLinkedin(e.target.value)}
+                  placeholder="https://linkedin.com/in/..."
+                  className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Birimler</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeUnits.map((u) => {
+                    const checked = newUnitIds.includes(u.id);
                     return (
-                      <div key={u.id} className="py-4 space-y-3">
-                        <div className="flex flex-col gap-3">
-                          <div className="flex items-start gap-3 min-w-0">
-                            <UserAvatar fullName={u.fullName} size="md" />
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <p className="font-semibold text-sm text-[#1A1C1C] dark:text-white truncate">
-                                  {u.fullName}
-                                </p>
-                                {u.id === currentUser.id && <StatusBadge tone="blue" label="Siz" />}
-                                <StatusBadge
-                                  tone={rowStatus === 'active' ? 'emerald' : rowStatus === 'frozen' ? 'amber' : 'neutral'}
-                                  label={
-                                    rowStatus === 'active'
-                                      ? 'Aktif'
-                                      : rowStatus === 'frozen'
-                                        ? 'Donduruldu'
-                                        : 'Ayrılanlarda'
-                                  }
-                                />
-                                {canManageAccounts && (
-                                  <StatusBadge
-                                    tone={u.emailVerified === false ? 'amber' : 'neutral'}
-                                    label={u.emailVerified === false ? 'E-posta Onay Bekliyor' : 'Doğrulandı'}
-                                  />
-                                )}
-                                {u.mustResetPassword && (
-                                  <StatusBadge tone="rose" label="Parola Yenileme Zorunlu" />
-                                )}
-                              </div>
-                              <p className="text-xs font-mono text-[#434655] dark:text-slate-400 break-words">
-                                {u.email || 'E-posta gizli'}
-                                {u.title ? ` · ${u.title}` : ''}
-                                {u.phone ? ` · ${u.phone}` : ''}
-                              </p>
-                              {fallbackUnitLabels.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                  {fallbackUnitLabels.map((b, i) => (
-                                    <span
-                                      key={`${u.id}-${i}`}
-                                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
-                                        b.kind === 'coord'
-                                          ? 'bg-blue-50 text-[#004AC6] dark:bg-blue-950/60 dark:text-blue-300'
-                                          : b.kind === 'resp'
-                                            ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                            : 'bg-[#EFECE4] text-[#434655] dark:bg-slate-800 dark:text-slate-300'
-                                      }`}
-                                    >
-                                      {b.label}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 sm:pl-12">
-                            {isGAD && u.id !== currentUser.id && rowStatus !== 'archived' ? (
-                              <select
-                                aria-label={`${u.fullName} kurumsal rolü`}
-                                value={u.globalRole}
-                                onChange={(e) => void handleGlobalRoleChange(u.id, e.target.value as GlobalRole)}
-                                className="px-2.5 py-1.5 text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-white"
-                              >
-                                {Object.entries(GLOBAL_ROLE_LABELS).map(([k, v]) => (
-                                  <option key={k} value={k}>
-                                    {v}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <RoleBadge globalRole={u.globalRole} />
-                            )}
-
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => (isEditing ? setEditingUserId(null) : openEditUser(u))}
-                                title={`${u.fullName} profilini ve birimlerini düzenle`}
-                                aria-label={`${u.fullName} profilini düzenle`}
-                                className={`p-2 rounded-xl border text-xs transition-colors cursor-pointer ${
-                                  isEditing
-                                    ? 'border-[#004AC6] bg-[#004AC6] text-white'
-                                    : 'border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-
-                            {canManage && rowStatus === 'active' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUserStatusAction(u, 'freeze')}
-                                  title={`${u.fullName} hesabını dondur`}
-                                  className="px-2.5 py-1.5 rounded-xl border border-amber-200 dark:border-amber-900/60 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <PauseCircle className="w-3.5 h-3.5" />
-                                  Dondur
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleForcePasswordReset(u)}
-                                  title={`${u.fullName} için zorunlu parola sıfırlama`}
-                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <KeyRound className="w-3.5 h-3.5 text-[#004AC6]" />
-                                  Parola Sıfırla
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleRevokeSessions(u)}
-                                  title={`${u.fullName} aktif oturumlarını sonlandır`}
-                                  className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                                  aria-label={`${u.fullName} oturumlarını kapat`}
-                                >
-                                  <LogOut className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUserStatusAction(u, 'archive')}
-                                  title={`${u.fullName} hesabını ayrılanlar arşivine al`}
-                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Archive className="w-3.5 h-3.5" />
-                                  Ayrılanlara Al
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setDeleteTarget(u);
-                                    setDeleteReason('');
-                                  }}
-                                  title={`${u.fullName} hesabını kaldır`}
-                                  aria-label={`${u.fullName} hesabını kaldır`}
-                                  className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-
-                            {canManage && rowStatus === 'frozen' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUserStatusAction(u, 'reactivate')}
-                                  className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <PlayCircle className="w-3.5 h-3.5" />
-                                  Aktifleştir
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUserStatusAction(u, 'archive')}
-                                  className="px-2.5 py-1.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Archive className="w-3.5 h-3.5" />
-                                  Ayrılanlara Al
-                                </button>
-                              </>
-                            )}
-
-                            {canManage && rowStatus === 'archived' && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <input
-                                  type="email"
-                                  aria-label={`${u.fullName} geri alma e-postası`}
-                                  value={restoreEmailMap[u.id] ?? u.email ?? ''}
-                                  onChange={(e) =>
-                                    setRestoreEmailMap((prev) => ({ ...prev, [u.id]: e.target.value }))
-                                  }
-                                  placeholder="geri.alma@cagdasmuzik.com"
-                                  className="px-2.5 py-1 text-xs rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white w-44"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUserStatusAction(u, 'restore')}
-                                  className="px-2.5 py-1.5 rounded-xl bg-[#004AC6] text-white hover:bg-[#003DA5] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  Geri Al
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Inline Profile & Unit Memberships Edit Drawer */}
-                        {isEditing && (
-                          <form
-                            onSubmit={(e) => void handleSaveEditUser(e, u)}
-                            className="p-4 rounded-2xl bg-[#F7F5F0] dark:bg-slate-900/70 border border-[#E5E1D8] dark:border-slate-800 space-y-3 text-xs"
-                          >
-                            <div className="flex items-center justify-between border-b border-[#E5E1D8] dark:border-slate-800 pb-2">
-                              <span className="font-bold text-[#1A1C1C] dark:text-white">
-                                Profil & Birim Üyeliklerini Düzenle — {u.fullName}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setEditingUserId(null)}
-                                className="text-[#434655] hover:text-[#1A1C1C] cursor-pointer"
-                                aria-label="Düzenlemeyi kapat"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div>
-                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                                  Ad Soyad
-                                </label>
-                                <input
-                                  type="text"
-                                  required
-                                  value={editFullName}
-                                  onChange={(e) => setEditFullName(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                                  E-posta
-                                </label>
-                                <input
-                                  type="email"
-                                  required
-                                  disabled={rowStatus === 'archived'}
-                                  value={editEmail}
-                                  onChange={(e) => setEditEmail(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white disabled:opacity-50"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                                  Unvan
-                                </label>
-                                <input
-                                  type="text"
-                                  value={editTitle}
-                                  onChange={(e) => setEditTitle(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                                  Telefon
-                                </label>
-                                <input
-                                  type="tel"
-                                  value={editPhone}
-                                  onChange={(e) => setEditPhone(e.target.value)}
-                                  placeholder="+90 5XX XXX XX XX"
-                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
-                                />
-                              </div>
-                              {isGAD && u.id !== currentUser.id && (
-                                <div>
-                                  <label className="block font-semibold text-[#434655] dark:text-slate-300 mb-1">
-                                    Kurumsal Rol
-                                  </label>
-                                  <select
-                                    value={editGlobalRole}
-                                    onChange={(e) => setEditGlobalRole(e.target.value as GlobalRole)}
-                                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
-                                  >
-                                    {Object.entries(GLOBAL_ROLE_LABELS).map(([k, v]) => (
-                                      <option key={k} value={k}>
-                                        {v}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
-                              {rowStatus !== 'archived' && canManageAccounts && (
-                                <label className="flex items-center gap-2 self-end pb-2 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={editEmailVerified}
-                                    onChange={(e) => setEditEmailVerified(e.target.checked)}
-                                    className="accent-[#004AC6]"
-                                  />
-                                  <span className="font-medium text-[#1A1C1C] dark:text-slate-200">
-                                    E-posta adresi doğrulanmış say
-                                  </span>
-                                </label>
-                              )}
-                            </div>
-
-                            {rowStatus !== 'archived' && canManageAccounts && (
-                              <div>
-                                <p className="font-semibold text-[#434655] dark:text-slate-300 mb-1.5">
-                                  Bağlı Koordinatörlük Üyelikleri
-                                </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-                                  {activeUnits.map((un) => {
-                                    const checked = editUnitIds.includes(un.id);
-                                    return (
-                                      <label
-                                        key={un.id}
-                                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border cursor-pointer ${
-                                          checked
-                                            ? 'border-[#004AC6]/45 bg-[#004AC6]/[0.06] text-[#004AC6] dark:text-blue-300'
-                                            : 'border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-[#161B22] text-[#434655] dark:text-slate-300'
-                                        }`}
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={() =>
-                                            setEditUnitIds((prev) =>
-                                              prev.includes(un.id) ? prev.filter((id) => id !== un.id) : [...prev, un.id],
-                                            )
-                                          }
-                                          className="accent-[#004AC6]"
-                                        />
-                                        <span className="truncate">{un.name.replace(' Koordinatörlüğü', '')}</span>
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="flex justify-end gap-2 pt-1">
-                              <SecondaryButton className="h-8 px-3" onClick={() => setEditingUserId(null)}>
-                                Vazgeç
-                              </SecondaryButton>
-                              <PrimaryButton className="h-8 px-4" type="submit" disabled={savingEditUser}>
-                                {savingEditUser ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
-                              </PrimaryButton>
-                            </div>
-                          </form>
-                        )}
-                      </div>
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() =>
+                          setNewUnitIds((prev) =>
+                            prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          checked
+                            ? 'bg-[#004AC6] border-[#004AC6] text-white'
+                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {u.name.replace(' Koordinatörlüğü', '')}
+                      </button>
                     );
                   })}
                 </div>
-              )}
-            </SurfaceCard>
+              </div>
 
-            {canManageAccounts && invitations.length > 0 && (
-              <SurfaceCard className="p-6">
-                <h3 className="font-bold text-base text-[#1A1C1C] dark:text-white mb-3">
-                  Gönderilen Davetler ({invitations.length})
-                </h3>
-                <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800 text-xs">
-                  {invitations.map((inv) => (
-                    <div key={inv.id} className="py-3 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[#1A1C1C] dark:text-white truncate">
-                          {inv.fullName || inv.email}
-                        </p>
-                        <p className="text-[#434655] dark:text-slate-400 truncate">
-                          {inv.email} · {GLOBAL_ROLE_LABELS[inv.globalRole as GlobalRole] ?? inv.globalRole}
-                          {inv.unitName ? ` · ${inv.unitName}` : ''}
-                        </p>
-                      </div>
-                      <StatusBadge
-                        tone={inv.acceptedAt ? 'emerald' : 'amber'}
-                        label={inv.acceptedAt ? 'Kabul Edildi' : `Son: ${formatIstanbulDate(inv.expiresAt)}`}
-                      />
-                    </div>
-                  ))}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateUserOpen(false)}
+                  className="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingUser}
+                  className="h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingUser ? 'Oluşturuluyor...' : 'Oluştur'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
+      {/* INVITE LINK MODAL */}
+      {inviteModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setInviteModalOpen(false)}
+          >
+            <form
+              onSubmit={handleGenerateInvite}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-3.5 text-xs cmp-modal-enter"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Davet Bağlantısı Üret</h2>
+                <button type="button" onClick={() => setInviteModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Davetli E-postası *</label>
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Rol</label>
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as GlobalRole)}
+                    className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  >
+                    {(Object.keys(GLOBAL_ROLE_LABELS) as GlobalRole[])
+                      .filter((r) => isGAD || (r !== 'general_artistic_director' && r !== 'secretary_general'))
+                      .map((r) => (
+                        <option key={r} value={r}>
+                          {GLOBAL_ROLE_LABELS[r]}
+                        </option>
+                      ))}
+                  </select>
                 </div>
-              </SurfaceCard>
-            )}
-          </div>
-        </div>
-      )}
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Birim</label>
+                  <select
+                    value={inviteUnitId}
+                    onChange={(e) => setInviteUnitId(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  >
+                    <option value="">Seçimsiz</option>
+                    {activeUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name.replace(' Koordinatörlüğü', '')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-      {/* TAB 3: ASSIGNMENT HISTORY */}
-      {section === 'history' && (
-        <SurfaceCard className="overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#E8E8E8] dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">Makam ve Yetki Atama Geçmişi</h2>
-              <p className="text-xs text-[#434655] dark:text-slate-400">
-                Birim koordinatörü ve birim sorumlusu atama, devir ve yetki güncellemelerinin kronolojik defteri.
-              </p>
-            </div>
-            <span className="font-mono text-xs text-[#434655] dark:text-slate-400">{history.length} kayıt</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9] dark:bg-slate-900/60 font-mono text-[11px] uppercase tracking-wider text-[#434655] dark:text-slate-400">
-                  <th className="py-3 px-4">Tarih</th>
-                  <th className="py-3 px-4">Birim</th>
-                  <th className="py-3 px-4">Makam</th>
-                  <th className="py-3 px-4">Kişi</th>
-                  <th className="py-3 px-4">İşlem Notu</th>
-                  <th className="py-3 px-4">Yetkili</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
+              {generatedInvite && (
+                <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-2">
+                  <code className="text-[11px] text-emerald-900 dark:text-emerald-200 truncate">{generatedInvite}</code>
+                  <button
+                    type="button"
+                    onClick={() => void copyToClipboard(generatedInvite)}
+                    className="h-7 px-2.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedText === generatedInvite ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    Kopyala
+                  </button>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setInviteModalOpen(false)}
+                  className="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
+                >
+                  Kapat
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                >
+                  Üret
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
+      {/* CREATE UNIT MODAL */}
+      {createUnitOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setCreateUnitOpen(false)}
+          >
+            <form
+              onSubmit={handleCreateUnit}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-3.5 text-xs cmp-modal-enter"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Yeni Birim Ekle</h2>
+                <button type="button" onClick={() => setCreateUnitOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Birim Adı *</label>
+                <input
+                  type="text"
+                  required
+                  value={newUnitName}
+                  onChange={(e) => setNewUnitName(e.target.value)}
+                  placeholder="Örn. Uluslararası İlişkiler Koordinatörlüğü"
+                  className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Resmi E-posta</label>
+                <input
+                  type="email"
+                  value={newUnitEmail}
+                  onChange={(e) => setNewUnitEmail(e.target.value)}
+                  placeholder="birim@cagdasmuzik.com"
+                  className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">Kısa Açıklama</label>
+                <input
+                  type="text"
+                  value={newUnitDesc}
+                  onChange={(e) => setNewUnitDesc(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreateUnitOpen(false)}
+                  className="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold cursor-pointer"
+                >
+                  Oluştur
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
+      {/* HISTORY DRAWER */}
+      {historyOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex justify-end"
+            onClick={() => setHistoryOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Atama Geçmişi"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md h-full bg-white dark:bg-[#0F172A] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col cmp-drawer-right"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Atama Geçmişi</h2>
+                <button type="button" onClick={() => setHistoryOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {history.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-[#434655] dark:text-slate-400">
-                      Henüz görev atama veya devir kaydı oluşmadı.
-                    </td>
-                  </tr>
+                  <p className="py-10 text-center text-slate-400">Henüz atama kaydı bulunmuyor.</p>
                 ) : (
                   history.map((h) => (
-                    <tr key={h.id} className="hover:bg-[#F9F9F9] dark:hover:bg-slate-900/40 transition-colors">
-                      <td className="py-3 px-4 font-mono tabular-nums text-[#434655] dark:text-slate-400 whitespace-nowrap">
-                        {formatIstanbulDate(h.createdAt, true)}
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-[#1A1C1C] dark:text-white">{h.unitName}</td>
-                      <td className="py-3 px-4">
-                        <StatusBadge
-                          tone={h.officeType === 'coordinator' ? 'blue' : 'amber'}
-                          label={h.officeType === 'coordinator' ? 'Birim Koordinatörü' : 'Birim Sorumlusu'}
-                        />
-                      </td>
-                      <td className="py-3 px-4 font-medium text-[#1A1C1C] dark:text-slate-200">{h.userName}</td>
-                      <td className="py-3 px-4 text-[#434655] dark:text-slate-400">{h.notes}</td>
-                      <td className="py-3 px-4 text-[#1A1C1C] dark:text-slate-300">{h.performedByName}</td>
-                    </tr>
+                    <div key={h.id} className="py-2.5 space-y-0.5">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {h.userName} · {h.unitName}
+                      </p>
+                      <p className="text-slate-500 dark:text-slate-400">{h.notes}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {h.performedByName} · {formatIstanbulDate(h.createdAt, true)}
+                      </p>
+                    </div>
                   ))
                 )}
-              </tbody>
-            </table>
-          </div>
-        </SurfaceCard>
-      )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
-      {/* User Delete Confirmation Dialog */}
+      {/* Confirmation Dialogs */}
       <ConfirmationDialog
-        open={Boolean(deleteTarget)}
-        title="Kullanıcı Hesabını Kaldır"
+        open={Boolean(deleteUserTarget)}
+        title="Hesabı Sil"
         description={
-          deleteTarget
-            ? `${deleteTarget.fullName} (${deleteTarget.email}) hesabını kaldırmak üzeresiniz. Tüm aktif oturumları anında kapatılacak, birim makamları boşaltılacak ve işlem Denetim Kayıtlarına (user_deleted) yazılacaktır.`
+          deleteUserTarget
+            ? `${deleteUserTarget.fullName} hesabı kaldırılacak, aktif oturumları sonlandırılacak ve denetim kaydına işlenecektir.`
             : ''
         }
-        confirmLabel={deletingUser ? 'Kaldırılıyor...' : 'Hesabı Kaldır & Denetime İşle'}
-        cancelLabel="Vazgeç"
+        confirmLabel="Sil"
         destructive
-        onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDeleteUser()}
-      >
-        <div className="mt-3 space-y-2">
-          <div className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 rounded-xl p-2.5">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Bu işlem geri alınamaz; denetim kaydında işlem gerekçesi saklanır.</span>
-          </div>
-          <input
-            type="text"
-            value={deleteReason}
-            onChange={(e) => setDeleteReason(e.target.value)}
-            placeholder="Kaldırma gerekçesi (opsiyonel — denetim kaydına yazılır)"
-            className="w-full px-3 py-2 text-xs rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
-          />
-        </div>
-      </ConfirmationDialog>
+        onCancel={() => setDeleteUserTarget(null)}
+      />
+
+      <ConfirmationDialog
+        open={Boolean(deleteUnitTarget)}
+        title="Birimi Sil"
+        description={
+          deleteUnitTarget
+            ? `${deleteUnitTarget.name} birimi ve birim üyelik atamaları kaldırılacaktır. Bu işlem denetim kaydına işlenir.`
+            : ''
+        }
+        confirmLabel="Birimi Sil"
+        destructive
+        onConfirm={() => void handleConfirmDeleteUnit()}
+        onCancel={() => setDeleteUnitTarget(null)}
+      />
     </div>
   );
 }

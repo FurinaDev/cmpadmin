@@ -168,7 +168,7 @@ export function TimelineWorkspace({
                 className={`text-left p-3.5 rounded-2xl border transition-colors cursor-pointer ${
                   active
                     ? 'border-[#004AC6]/50 bg-[#004AC6]/[0.06] dark:bg-blue-500/15 ring-1 ring-[#004AC6]/25'
-                    : 'border-[#E5E1D8] dark:border-slate-800 bg-[#F7F5F0]/60 dark:bg-slate-900/50 hover:bg-[#EFECE4]/60 dark:hover:bg-slate-800/70'
+                    : 'border-[#E2E8F0] dark:border-slate-800 bg-[#F8FAFC]/60 dark:bg-slate-900/50 hover:bg-[#F1F5F9]/60 dark:hover:bg-slate-800/70'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -190,7 +190,7 @@ export function TimelineWorkspace({
 
       {/* Non-PII Aggregate HR Pipeline Summary (only visible when backend returns hrPipelineSummary) */}
       {data?.hrPipelineSummary && (
-        <SurfaceCard className="p-4 sm:p-5 bg-[#F7F5F0]/50 dark:bg-[#161B22]">
+        <SurfaceCard className="p-4 sm:p-5 bg-[#F8FAFC]/50 dark:bg-[#161B22]">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[18px] text-[#004AC6] dark:text-blue-400">
@@ -208,7 +208,7 @@ export function TimelineWorkspace({
             {Object.entries(HR_STAGE_LABELS).map(([stageKey, label]) => (
               <div
                 key={stageKey}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-800 text-xs flex items-center gap-2"
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 text-xs flex items-center gap-2"
               >
                 <span className="text-[#4A4E5A] dark:text-slate-400">{label}</span>
                 <span className="font-mono font-bold tabular-nums text-[#1A1C1C] dark:text-white">
@@ -223,7 +223,7 @@ export function TimelineWorkspace({
       {/* Filter Bar */}
       <SurfaceCard className="p-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap border border-[#E5E1D8] dark:border-slate-800 rounded-xl overflow-hidden bg-[#F7F5F0]/60 dark:bg-slate-900">
+          <div className="inline-flex flex-wrap border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden bg-[#F8FAFC]/60 dark:bg-slate-900">
             {[
               { id: 'all', label: 'Tümü' },
               { id: 'project', label: 'Projeler' },
@@ -238,7 +238,7 @@ export function TimelineWorkspace({
                 className={`px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                   selectedCategory === cat.id
                     ? 'bg-[#004AC6] text-white'
-                    : 'text-[#4A4E5A] dark:text-slate-300 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800'
+                    : 'text-[#4A4E5A] dark:text-slate-300 hover:bg-[#F1F5F9]/70 dark:hover:bg-slate-800'
                 }`}
               >
                 {cat.label}
@@ -251,7 +251,7 @@ export function TimelineWorkspace({
               aria-label="Koordinatörlük filtresi"
               value={selectedUnitId}
               onChange={(e) => setSelectedUnitId(e.target.value)}
-              className="h-9 px-3 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-xs text-[#1A1C1C] dark:text-white focus:outline-none focus:border-[#004AC6]"
+              className="h-9 px-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs text-[#1A1C1C] dark:text-white focus:outline-none focus:border-[#004AC6]"
             >
               <option value="">Tüm Yetkili Birimler</option>
               {activeUnits.map((u) => (
@@ -270,7 +270,7 @@ export function TimelineWorkspace({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Süreç, başlık veya sorumlu ara..."
-                className="h-9 pl-9 pr-3 w-full sm:w-56 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-xs text-[#1A1C1C] dark:text-white focus:outline-none focus:border-[#004AC6]"
+                className="h-9 pl-9 pr-3 w-full sm:w-56 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs text-[#1A1C1C] dark:text-white focus:outline-none focus:border-[#004AC6]"
               />
             </div>
           </div>
@@ -303,14 +303,14 @@ export function TimelineWorkspace({
           }
         />
       ) : (
-        <SurfaceCard padded={false} className="overflow-hidden divide-y divide-[#E5E1D8] dark:divide-slate-800">
+        <SurfaceCard padded={false} className="overflow-hidden divide-y divide-[#E2E8F0] dark:divide-slate-800">
           {items.map((item) => {
             const catMeta = CATEGORY_META[item.category];
             const stageObj = stages.find((s) => s.key === item.stage);
             return (
               <div
                 key={item.id}
-                className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[#F7F5F0]/55 dark:hover:bg-slate-900/40 transition-colors"
+                className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[#F8FAFC]/55 dark:hover:bg-slate-900/40 transition-colors"
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -339,7 +339,7 @@ export function TimelineWorkspace({
                       <span>İlerleme</span>
                       <span className="font-semibold text-[#1A1C1C] dark:text-white">%{item.progressPct}</span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#EFECE4] dark:bg-slate-800 overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-[#F1F5F9] dark:bg-slate-800 overflow-hidden">
                       <div
                         className="h-full rounded-full bg-[#004AC6] transition-all"
                         style={{ width: `${Math.min(100, Math.max(4, item.progressPct))}%` }}
@@ -359,7 +359,7 @@ export function TimelineWorkspace({
                         item.category === 'task' ? { taskId: item.entityId } : undefined,
                       )
                     }
-                    className="h-8 px-3 rounded-xl border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    className="h-8 px-3 rounded-xl border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F1F5F9]/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                   >
                     <span>Aç</span>
                     <span className="material-symbols-outlined text-[15px]">arrow_forward</span>

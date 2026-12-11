@@ -293,6 +293,7 @@ export default function App() {
   const [taskUnitPreset, setTaskUnitPreset] = useState<number | null>(null);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [governanceUnitPreset, setGovernanceUnitPreset] = useState<number | null>(null);
+  const [mailComposePreset, setMailComposePreset] = useState<{ to: string; subject?: string } | null>(null);
   const [newTaskSignal, setNewTaskSignal] = useState(0);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -553,6 +554,11 @@ export default function App() {
     setNewTaskSignal((n) => n + 1);
   }
 
+  function handleOpenMailCompose(to: string, subject?: string) {
+    setMailComposePreset({ to, subject });
+    navigateToSection('mail');
+  }
+
   if (booting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F9F9F9] dark:bg-[#0D1117]">
@@ -700,13 +706,13 @@ export default function App() {
   const renderSidebar = (isMobileDrawer = false) => {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
     return (
-      <div className="h-full flex flex-col justify-between bg-white dark:bg-[#111622] border-r border-[#E5E1D8] dark:border-slate-800/90">
+      <div className="h-full flex flex-col justify-between bg-white dark:bg-[#0F172A] border-r border-slate-200 dark:border-slate-800/90">
         {/* Brand Header — vertical stack when collapsed so logo & toggle NEVER overlap */}
         <div
-          className={`border-b border-[#E5E1D8] dark:border-slate-800/80 shrink-0 ${
+          className={`border-b border-slate-200 dark:border-slate-800/80 shrink-0 ${
             collapsed
               ? 'py-3 px-2 flex flex-col items-center justify-center gap-2'
-              : 'h-16 px-4 flex items-center justify-between gap-2'
+              : 'h-14 px-4 flex items-center justify-between gap-2'
           }`}
         >
           <button
@@ -901,7 +907,7 @@ export default function App() {
         </div>
 
         {/* User Footer — Management & Audit links + ProfileCard */}
-        <div className="p-3 border-t border-[#E8E8E8] dark:border-slate-800 shrink-0 bg-[#F9F9F9]/70 dark:bg-[#0D1117]/60 space-y-2">
+        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0 bg-slate-50/70 dark:bg-[#0B1120]/60 space-y-2">
           {!collapsed ? (
             <div className="space-y-0.5">
               <button
@@ -911,7 +917,7 @@ export default function App() {
                 className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   route.section === 'settings'
                     ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
-                    : 'text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/80'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/80'
                 }`}
               >
                 <span className="material-symbols-outlined text-[16px]">tune</span>
@@ -925,7 +931,7 @@ export default function App() {
                   className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     route.section === 'audit'
                       ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
-                      : 'text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4]/70 dark:hover:bg-slate-800/80'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/80'
                   }`}
                 >
                   <span className="material-symbols-outlined text-[16px]">verified_user</span>
@@ -940,7 +946,7 @@ export default function App() {
                 onClick={() => navigateToSection('settings')}
                 title="Ayarlar & Yönetim"
                 aria-label="Ayarlar & Yönetim"
-                className="p-1.5 rounded-lg text-[#434655] dark:text-slate-400 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">tune</span>
               </button>
@@ -1000,11 +1006,11 @@ export default function App() {
         : SECTION_LABELS[route.section];
 
   return (
-    <div className="min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden flex bg-[#F7F5F0] dark:bg-[#0D1117] text-[#1A1C1C] dark:text-[#F1F5F9]">
+    <div className="min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 h-full transition-all duration-200 ${
-          sidebarCollapsed ? 'w-[72px]' : 'w-64'
+          sidebarCollapsed ? 'w-[72px]' : 'w-60'
         }`}
       >
         {renderSidebar(false)}
@@ -1024,8 +1030,8 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden">
-        {/* Sticky Topbar (64px) */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 border-b border-[#E5E1D8] dark:border-slate-800/80 bg-white/95 dark:bg-[#111622]/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
+        {/* Sticky Topbar (56px) */}
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1162,7 +1168,7 @@ export default function App() {
 
         {/* Scrollable Content Viewport */}
         <main className="flex-1 lg:overflow-y-auto">
-          <div className="p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto min-h-[calc(100%-88px)]">
+          <div className="px-4 py-4 sm:px-6 sm:py-5 max-w-[1440px] w-full mx-auto">
             <WorkspaceErrorBoundary
               resetKey={`${route.section}:${route.unitSlug || ''}:${route.unitModule}:${route.memberId || ''}`}
               onGoDashboard={() => navigateToPath('/dashboard')}
@@ -1177,6 +1183,7 @@ export default function App() {
                   user={user}
                   dashboardPersona={authContext.dashboardPersona}
                   units={units}
+                  users={users}
                   onNavigatePath={navigateToPath}
                   onTasksChanged={() => void refreshCoreData(false)}
                 />
@@ -1269,7 +1276,14 @@ export default function App() {
                 <ProjectsEventsSurveysWorkspace mode="surveys" units={units} />
               )}
 
-              {route.section === 'mail' && <MailCenterWorkspace units={units} />}
+              {route.section === 'mail' && (
+                <MailCenterWorkspace
+                  units={units}
+                  initialComposeTo={mailComposePreset?.to || null}
+                  initialComposeSubject={mailComposePreset?.subject || null}
+                  onConsumeComposePreset={() => setMailComposePreset(null)}
+                />
+              )}
 
               {route.section === 'governance' && (
                 <GovernanceWorkspace
@@ -1279,6 +1293,7 @@ export default function App() {
                   users={users}
                   initialUnitId={governanceUnitPreset}
                   onRefreshCore={() => refreshCoreData(false)}
+                  onOpenMailCompose={handleOpenMailCompose}
                 />
               )}
 
@@ -1394,17 +1409,14 @@ export default function App() {
                 setPwSaving(false);
               }
             }}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-700 p-6 shadow-2xl space-y-4 cmp-modal-enter"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 p-6 shadow-2xl space-y-4 cmp-modal-enter"
           >
             <div>
-              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#004AC6] dark:text-blue-400">
-                HESAP GÜVENLİĞİ
-              </p>
-              <h2 className="text-lg font-bold text-[#1A1C1C] dark:text-white mt-1">
-                Parolanızı Güncellemeniz Gerekiyor
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Parolanızı Güncelleyin
               </h2>
-              <p className="text-xs text-[#4A4E5A] dark:text-slate-300 mt-1 leading-relaxed">
-                Hesabınız için zorunlu parola yenileme tanımlanmıştır. Devam etmek için mevcut parolanızı doğrulayıp yeni bir parola belirleyin.
+              <p className="text-xs text-slate-500 dark:text-slate-300 mt-1 leading-relaxed">
+                Devam etmek için mevcut parolanızı doğrulayıp yeni bir parola belirleyin.
               </p>
             </div>
 
@@ -1416,17 +1428,17 @@ export default function App() {
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">Mevcut Parola</label>
+                <label className="block font-semibold text-slate-800 dark:text-slate-200 mb-1">Mevcut Parola</label>
                 <input
                   type="password"
                   required
                   value={pwCurrent}
                   onChange={(e) => setPwCurrent(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">
+                <label className="block font-semibold text-slate-800 dark:text-slate-200 mb-1">
                   Yeni Parola (en az 8 karakter)
                 </label>
                 <input
@@ -1435,11 +1447,11 @@ export default function App() {
                   minLength={8}
                   value={pwNext}
                   onChange={(e) => setPwNext(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#1A1C1C] dark:text-slate-200 mb-1">
+                <label className="block font-semibold text-slate-800 dark:text-slate-200 mb-1">
                   Yeni Parola (Tekrar)
                 </label>
                 <input
@@ -1448,7 +1460,7 @@ export default function App() {
                   minLength={8}
                   value={pwConfirm}
                   onChange={(e) => setPwConfirm(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-[#1A1C1C] dark:text-white"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                 />
               </div>
             </div>
@@ -1457,7 +1469,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                className="h-9 px-3 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-xs font-medium text-[#4A4E5A] dark:text-slate-300 hover:bg-[#EFECE4]/60 cursor-pointer"
+                className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
               >
                 Oturumu Kapat
               </button>

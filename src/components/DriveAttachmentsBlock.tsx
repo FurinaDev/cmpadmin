@@ -206,7 +206,7 @@ export function DriveAttachmentsBlock({
       {showAdd && (
         <form
           onSubmit={handleAddLink}
-          className="p-3 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 space-y-2 text-xs"
+          className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 space-y-2 text-xs"
         >
           <input
             type="text"
@@ -385,7 +385,7 @@ export function DriveAttachmentsBlock({
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
                   placeholder="Drive dosya adı ara..."
-                  className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700"
+                  className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700"
                 />
               </div>
               <button
@@ -399,7 +399,7 @@ export function DriveAttachmentsBlock({
             {pickerLoading ? (
               <p className="text-xs text-[#434655] py-4 text-center">Drive dosyaları sorgulanıyor...</p>
             ) : pickerMessage ? (
-              <div className="p-3.5 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-xs text-[#434655] dark:text-slate-300">
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs text-[#434655] dark:text-slate-300">
                 {pickerMessage}
               </div>
             ) : (
@@ -410,7 +410,7 @@ export function DriveAttachmentsBlock({
                     type="button"
                     disabled={saving}
                     onClick={() => void handleAttachPickedFile(f)}
-                    className="w-full text-left py-2.5 px-2 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer"
+                    className="w-full text-left py-2.5 px-2 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer"
                   >
                     <span className="font-medium text-[#1A1C1C] dark:text-white truncate">{f.name}</span>
                     <span className="text-[11px] text-[#004AC6] dark:text-blue-400 font-semibold shrink-0">

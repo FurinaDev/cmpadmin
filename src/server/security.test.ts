@@ -1575,6 +1575,168 @@ describe('ÇMP Core HTTP Security, Isolation & Governance Integration Tests', ()
     assert.equal(gcalSyncRes.json.ok, false);
     assert.equal(gcalSyncRes.json.unconfigured, true);
   });
+
+  it('supports v2.9.0 LinkedIn validation, unit deletion RBAC, project milestone/updates log, direct password reset, and executive task assignment', async () => {
+    // 1. Reject javascript: or non-LinkedIn URLs on user creation/update, accept valid LinkedIn
+    const badLi = await httpJson('/api/users', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        fullName: 'Geçersiz LinkedIn Test',
+        email: 'bad.li@cagdasmuzik.com',
+        password: 'TestPassword123!',
+        linkedinUrl: 'javascript:alert(1)',
+      },
+    });
+    assert.equal(badLi.status, 400);
+
+    const goodLi = await httpJson('/api/users', {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        fullName: 'LinkedIn Test Üyesi',
+        email: 'good.li@cagdasmuzik.com',
+        password: 'TestPassword123!',
+        phone: '+90 532 555 01 99',
+        linkedinUrl: 'linkedin.com/in/cmp-test-user',
+        unitIds: [commsUnitId],
+      },
+    });
+    assert.equal(goodLi.status, 201);
+    const liUserId = Number(goodLi.json.id);
+
+    const listUsersRes = await httpJson('/api/users?status=active', { token: gadToken });
+    const foundLiUser = (listUsersRes.json.users as any[]).find((u) => Number(u.id) === liUserId);
+    assert.ok(foundLiUser);
+    assert.equal(foundLiUser.linkedinUrl, 'https://linkedin.com/in/cmp-test-user');
+
+    // 2. Direct password reset via force-password-reset + honest emailSent=false for link reset
+    const directReset = await httpJson(`/api/users/${liUserId}/force-password-reset`, {
+      method: 'POST',
+      token: gadToken,
+      body: { newPassword: 'DirectResetPass2026!', revokeSessions: true },
+    });
+    assert.equal(directReset.status, 200);
+    assert.equal(directReset.json.mode, 'direct');
+
+    const directLogin = await httpJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'good.li@cagdasmuzik.com', password: 'DirectResetPass2026!' },
+    });
+    assert.equal(directLogin.status, 200);
+    const liToken = directLogin.json.token as string;
+
+    const linkReset = await httpJson(`/api/users/${liUserId}/force-password-reset`, {
+      method: 'POST',
+      token: gadToken,
+      body: { revokeSessions: false },
+    });
+    assert.equal(linkReset.status, 200);
+    assert.equal(linkReset.json.mode, 'link');
+    assert.equal(linkReset.json.emailSent, false);
+    assert.ok(String(linkReset.json.resetPath || '').includes('/?resetToken='));
+
+    // 3. Responsible with create_tasks (without assign_tasks) CAN assign a task directly to General Artistic Director
+    const respAssign = await httpJson(`/api/units/${commsUnitId}/responsible`, {
+      method: 'PUT',
+      token: gadToken,
+      body: { userId: liUserId, delegatedPermissions: ['view_tasks', 'create_tasks'] },
+    });
+    assert.equal(respAssign.status, 200);
+
+    const gadUserRow = (listUsersRes.json.users as any[]).find(
+      (u) => u.globalRole === 'general_artistic_director',
+    );
+    assert.ok(gadUserRow);
+    const assignToExec = await httpJson('/api/tasks', {
+      method: 'POST',
+      token: liToken,
+      body: {
+        title: 'Yönetici Onay Talebi (v2.9.0)',
+        unitId: commsUnitId,
+        assigneeId: gadUserRow.id,
+        priority: 'normal',
+        status: 'planned',
+      },
+    });
+    assert.equal(assignToExec.status, 201);
+
+    // 4. Project milestones DELETE + dated project_updates CRUD + reflected in GET /api/works
+    const proj29 = await httpJson('/api/projects', {
+      method: 'POST',
+      token: gadToken,
+      body: { title: 'v2.9.0 Günlük ve Aşama Projesi', unitId: sanatUnitId },
+    });
+    assert.equal(proj29.status, 201);
+    const proj29Id = Number(proj29.json.id);
+
+    const ms = await httpJson(`/api/projects/${proj29Id}/milestones`, {
+      method: 'POST',
+      token: gadToken,
+      body: { title: 'Aşama Testi', progress: 50, status: 'in_progress' },
+    });
+    assert.equal(ms.status, 201);
+    const msId = Number(ms.json.id);
+
+    const upd = await httpJson(`/api/projects/${proj29Id}/updates`, {
+      method: 'POST',
+      token: gadToken,
+      body: {
+        entryType: 'decision',
+        entryDate: '2026-12-11',
+        content: 'Proje açılış konseri repertuvarı onaylandı.',
+      },
+    });
+    assert.equal(upd.status, 201);
+    const updId = Number(upd.json.id);
+
+    const worksAfter = await httpJson('/api/works', { token: gadToken });
+    const foundProj29 = (worksAfter.json.projects as any[]).find((p) => Number(p.id) === proj29Id);
+    assert.ok(foundProj29);
+    assert.equal(foundProj29.progressPct, 50);
+    assert.ok((foundProj29.updates as any[]).some((u) => Number(u.id) === updId && u.entryType === 'decision'));
+
+    const delMs = await httpJson(`/api/projects/${proj29Id}/milestones/${msId}`, {
+      method: 'DELETE',
+      token: gadToken,
+    });
+    assert.equal(delMs.status, 200);
+
+    const delUpd = await httpJson(`/api/projects/${proj29Id}/updates/${updId}`, {
+      method: 'DELETE',
+      token: gadToken,
+    });
+    assert.equal(delUpd.status, 200);
+
+    // 5. Unit deletion: non-GAD receives 403, GAD succeeds cleanly with audit log
+    const tempUnit = await httpJson('/api/units', {
+      method: 'POST',
+      token: gadToken,
+      body: { name: 'Geçici Test Birimi', slug: 'gecici-test-birimi', isActive: true },
+    });
+    assert.equal(tempUnit.status, 201);
+    const tempUnitId = Number(tempUnit.json.id);
+
+    const deniedUnitDel = await httpJson(`/api/units/${tempUnitId}`, {
+      method: 'DELETE',
+      token: commsMemberToken,
+    });
+    assert.equal(deniedUnitDel.status, 403);
+
+    const okUnitDel = await httpJson(`/api/units/${tempUnitId}`, {
+      method: 'DELETE',
+      token: gadToken,
+    });
+    assert.equal(okUnitDel.status, 200);
+
+    // Cleanup disposable user
+    await httpJson(`/api/users/${liUserId}`, {
+      method: 'DELETE',
+      token: gadToken,
+      body: { reason: 'v2.9.0 test temizliği' },
+    });
+  });
 });
+
 
 

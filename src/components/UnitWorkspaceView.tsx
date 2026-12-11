@@ -597,7 +597,7 @@ export function UnitWorkspaceView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <form
               onSubmit={handleAddHrApp}
-              className="lg:col-span-4 p-5 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3 h-fit"
+              className="lg:col-span-4 p-5 rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3 h-fit"
             >
               <h2 className="font-bold text-lg text-[#1A1C1C] dark:text-white">Yeni Gönüllü Başvurusu Kaydet</h2>
               <input
@@ -606,14 +606,14 @@ export function UnitWorkspaceView({
                 value={newHrName}
                 onChange={(e) => setNewHrName(e.target.value)}
                 placeholder="Başvuran ad soyad"
-                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
               />
               <input
                 type="email"
                 value={newHrEmail}
                 onChange={(e) => setNewHrEmail(e.target.value)}
                 placeholder="E-posta"
-                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
               />
               <div>
                 <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
@@ -622,7 +622,7 @@ export function UnitWorkspaceView({
                 <select
                   value={newHrTargetUnit}
                   onChange={(e) => setNewHrTargetUnit(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                  className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
                 >
                   {(allUnits.length > 0 ? allUnits : [{ id: 0, slug: 'kurumsal-iletisim', name: 'Kurumsal İletişim Koordinatörlüğü' }]).map(
                     (u) => (
@@ -638,14 +638,14 @@ export function UnitWorkspaceView({
                 value={newHrRole}
                 onChange={(e) => setNewHrRole(e.target.value)}
                 placeholder="İlgi alanı / rol (ör. Etkinlik Saha Gönüllüsü)"
-                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
               />
               <textarea
                 rows={2}
                 value={newHrNotes}
                 onChange={(e) => setNewHrNotes(e.target.value)}
                 placeholder="Değerlendirme notu..."
-                className="w-full px-3 py-2 text-xs bg-[#F7F5F0] dark:bg-[#0D1117] border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
               />
               <button
                 type="submit"
@@ -657,7 +657,7 @@ export function UnitWorkspaceView({
 
             <div className="lg:col-span-8 space-y-3">
               {hrApps.length === 0 ? (
-                <div className="p-8 text-center text-xs text-[#434655] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl bg-white dark:bg-[#161B22]">
+                <div className="p-8 text-center text-xs text-[#434655] border border-[#E2E8F0] dark:border-slate-800 rounded-2xl bg-white dark:bg-[#161B22]">
                   Henüz gönüllü başvurusu kaydı bulunmuyor.
                 </div>
               ) : (
@@ -668,13 +668,13 @@ export function UnitWorkspaceView({
                   return (
                     <div
                       key={app.id}
-                      className="p-4 rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3"
+                      className="p-4 rounded-2xl border border-[#E2E8F0] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{app.applicantName}</p>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#EFECE4] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#F1F5F9] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
                               {targetUnitLabel}
                             </span>
                           </div>
@@ -688,7 +688,7 @@ export function UnitWorkspaceView({
                           onChange={(e) =>
                             void handleUpdateHrApp(app.id, { stage: e.target.value }, 'Başvuru aşaması güncellendi.')
                           }
-                          className="px-2.5 py-1.5 text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl"
+                          className="px-2.5 py-1.5 text-xs bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
                         >
                           {HR_STAGES.map((st) => (
                             <option key={st.id} value={st.id}>
@@ -698,7 +698,7 @@ export function UnitWorkspaceView({
                         </select>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-[#E5E1D8] dark:border-slate-800 text-xs">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-[#E2E8F0] dark:border-slate-800 text-xs">
                         <div>
                           <label className="block text-[11px] font-semibold text-[#434655] dark:text-slate-400 mb-1">
                             Değerlendirmeye Atanan Sorumlu
@@ -713,7 +713,7 @@ export function UnitWorkspaceView({
                                 'Değerlendirici ataması kaydedildi.',
                               )
                             }
-                            className="w-full px-2.5 py-1.5 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700"
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700"
                           >
                             <option value="">Atanmadı</option>
                             {users.map((u) => (
@@ -735,7 +735,7 @@ export function UnitWorkspaceView({
                                 setHrDecisionNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
                               }
                               placeholder="Görüşme / karar gerekçesi..."
-                              className="flex-1 px-2.5 py-1.5 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700"
+                              className="flex-1 px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700"
                             />
                             <button
                               type="button"
@@ -755,7 +755,7 @@ export function UnitWorkspaceView({
                       </div>
 
                       {app.onboardingChecklist.length > 0 && (
-                        <div className="pt-2 border-t border-[#E5E1D8] dark:border-slate-800 space-y-1.5">
+                        <div className="pt-2 border-t border-[#E2E8F0] dark:border-slate-800 space-y-1.5">
                           <p className="text-[11px] font-mono uppercase text-[#434655]">Oryantasyon Kontrolü</p>
                           {app.onboardingChecklist.map((item, idx) => (
                             <label key={idx} className="flex items-center gap-2 text-xs cursor-pointer">

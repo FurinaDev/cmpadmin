@@ -186,6 +186,7 @@ export interface UserSummary {
   globalRole: GlobalRole;
   title: string;
   phone?: string;
+  linkedinUrl?: string;
   isActive: boolean;
   accountStatus?: AccountStatus;
   emailVerified?: boolean;
@@ -412,6 +413,17 @@ export interface ProjectMilestone {
   status: 'planned' | 'in_progress' | 'completed' | 'delayed';
 }
 
+export interface ProjectUpdateRecord {
+  id: number;
+  projectId: number;
+  entryType: 'progress' | 'decision' | 'addition' | 'risk';
+  content: string;
+  entryDate: string;
+  authorId: number | null;
+  authorName: string;
+  createdAt: string;
+}
+
 export interface ProjectRecord {
   id: number;
   code: string;
@@ -430,6 +442,7 @@ export interface ProjectRecord {
   impactNotes: string;
   evidenceSummary: string;
   milestones: ProjectMilestone[];
+  updates?: ProjectUpdateRecord[];
   openTaskCount: number;
   createdAt: string;
 }

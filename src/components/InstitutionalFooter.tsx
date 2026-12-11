@@ -45,7 +45,7 @@ export function InstitutionalFooter({ version = '2.7.0', onNavigate }: Instituti
 
   return (
     <>
-      <footer className="mt-10 border-t border-slate-200/80 dark:border-slate-800/80 pt-5 pb-8 px-4 sm:px-6 text-[12px] text-slate-500 dark:text-slate-400">
+      <footer className="mt-4 border-t border-slate-200/80 dark:border-slate-800/80 pt-3 pb-4 px-4 sm:px-6 text-[11.5px] text-slate-500 dark:text-slate-400">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2.5 gap-y-1">
             <span className="font-medium text-slate-700 dark:text-slate-300">

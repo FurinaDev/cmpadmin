@@ -18,23 +18,23 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E5E1D8] dark:border-slate-800">
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
       <div className="min-w-0">
         {eyebrow && (
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.15em] text-[#004AC6] dark:text-blue-400">
+          <p className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#004AC6] dark:text-blue-400">
             {eyebrow}
           </p>
         )}
-        <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#1A1C1C] dark:text-white mt-1 leading-tight">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5 leading-tight">
           {title}
         </h1>
         {subtitle && (
-          <p className="text-xs sm:text-sm text-[#434655] dark:text-slate-400 mt-1 leading-relaxed">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
             {subtitle}
           </p>
         )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2.5 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
   );
 }
@@ -49,10 +49,10 @@ export function SectionHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
       <div className="min-w-0">
-        <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white leading-snug">{title}</h2>
-        {subtitle && <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">{subtitle}</p>}
+        <h2 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">{title}</h2>
+        {subtitle && <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>}
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>
@@ -70,7 +70,7 @@ export function SurfaceCard({
 }) {
   return (
     <div
-      className={`rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 ${
+      className={`rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
         padded ? 'p-4 sm:p-5' : ''
       } ${className}`}
     >
@@ -89,7 +89,7 @@ export function PrimaryButton({
     <button
       type={type}
       {...props}
-      className={`h-9 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] active:bg-[#003185] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs cmp-interactive cursor-pointer ${className}`}
+      className={`h-9 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] active:bg-[#003185] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs cmp-interactive cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -106,7 +106,7 @@ export function SecondaryButton({
     <button
       type={type}
       {...props}
-      className={`h-9 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 hover:bg-[#EFECE4]/60 dark:hover:bg-slate-800 disabled:opacity-50 text-[#1A1C1C] dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cmp-interactive cursor-pointer ${className}`}
+      className={`h-9 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-800 dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cmp-interactive cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -239,10 +239,10 @@ export function DataTable({
   isEmpty?: boolean;
 }) {
   return (
-    <div className="rounded-2xl border border-[#E5E1D8] dark:border-slate-800 bg-white dark:bg-[#161B22] overflow-x-auto">
+    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
-          <tr className="border-b border-[#E5E1D8] dark:border-slate-800 bg-[#F7F5F0] dark:bg-slate-900/60 text-[11px] font-mono uppercase tracking-wider text-[#4A4E5A] dark:text-slate-400">
+          <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {headers.map((h) => (
               <th key={h} className="py-3 px-4 font-semibold whitespace-nowrap">
                 {h}
@@ -250,10 +250,10 @@ export function DataTable({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#E5E1D8] dark:divide-slate-800 text-xs">
+        <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 text-xs">
           {isEmpty ? (
             <tr>
-              <td colSpan={headers.length} className="py-10 px-4 text-center text-[#434655] dark:text-slate-400">
+              <td colSpan={headers.length} className="py-10 px-4 text-center text-slate-500 dark:text-slate-400">
                 {emptyText}
               </td>
             </tr>
@@ -290,14 +290,7 @@ export function StatusBadge({
 }
 
 /**
- * Kurumsal Rol Rozeti:
- * - Genel Sanat Yönetmeni: özel kırmızımtrak/bordo parlak rozet (subtle crimson glow)
- * - Genel Sekreter: koyu lacivert kurumsal rozet
- * - Birim Koordinatörü: kurumsal mavi
- * - Birim Sorumlusu: teal
- * - Ensemble Consensus: indigo
- * - Danışma Kurulu: amber
- * - Standart Üye / Dış Sanatçı: nötr slate
+ * Kurumsal Rol Etiketi — Temiz, taşmayan tipografik gösterim (kapsül/kırmızı etiket olmadan)
  */
 export function RoleBadge({
   globalRole,
@@ -327,69 +320,24 @@ export function RoleBadge({
   const isEnsemble = globalRole === 'ensemble_only';
   const isAdvisory = globalRole === 'advisory_board';
 
-  const pad = size === 'xs' ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-[11px]';
+  const textSize = size === 'xs' ? 'text-[11px]' : 'text-xs';
 
-  if (isGAD) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-rose-400/70 bg-gradient-to-r from-[#B91C1C] via-[#DC2626] to-[#991B1B] text-white shadow-xs ${pad}`}
-      >
-        <span className="material-symbols-outlined text-[12px]">workspace_premium</span>
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
-  if (isSG) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-slate-700 bg-[#0C1527] text-blue-100 shadow-xs ${pad}`}
-      >
-        <span className="material-symbols-outlined text-[12px] text-blue-300">gavel</span>
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
-  if (isCoordinator) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-[#004AC6] dark:text-blue-300 ${pad}`}
-      >
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
-  if (isResponsible) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 ${pad}`}
-      >
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
-  if (isEnsemble) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 ${pad}`}
-      >
-        <span className="material-symbols-outlined text-[12px]">music_note</span>
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
-  if (isAdvisory) {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 ${pad}`}
-      >
-        <span>{effectiveLabel}</span>
-      </span>
-    );
-  }
+  const colorClass = isGAD
+    ? 'text-[#004AC6] dark:text-blue-400 font-semibold'
+    : isSG
+      ? 'text-slate-800 dark:text-slate-200 font-semibold'
+      : isCoordinator
+        ? 'text-[#004AC6] dark:text-blue-300 font-medium'
+        : isResponsible
+          ? 'text-teal-700 dark:text-teal-300 font-medium'
+          : isEnsemble
+            ? 'text-indigo-700 dark:text-indigo-300 font-medium'
+            : isAdvisory
+              ? 'text-amber-700 dark:text-amber-300 font-medium'
+              : 'text-slate-500 dark:text-slate-400 font-medium';
+
   return (
-    <span
-      className={`inline-flex items-center rounded-full font-medium whitespace-nowrap border border-[#E8E8E8] dark:border-slate-700 bg-[#F3F3F3] dark:bg-slate-800 text-[#434655] dark:text-slate-300 ${pad}`}
-    >
+    <span className={`inline-block leading-tight truncate max-w-full ${textSize} ${colorClass}`}>
       {effectiveLabel}
     </span>
   );
@@ -651,28 +599,26 @@ export function ProfileCard({
   trailing?: React.ReactNode;
 }) {
   const avatarTone =
-    globalRole === 'general_artistic_director'
-      ? 'crimson'
-      : globalRole === 'secretary_general'
-        ? 'navy'
-        : 'blue';
+    globalRole === 'general_artistic_director' || globalRole === 'secretary_general'
+      ? 'navy'
+      : 'blue';
   return (
-    <div className="flex items-center justify-between gap-2.5 min-w-0">
+    <div className="flex items-center justify-between gap-2 min-w-0">
       <button
         type="button"
         onClick={onClick}
-        className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+        className="flex items-center gap-2.5 min-w-0 flex-1 text-left group cursor-pointer"
         title={`${fullName} · Profilim`}
       >
         <UserAvatar fullName={fullName} size="md" tone={avatarTone} />
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-[#1A1C1C] dark:text-white truncate group-hover:text-[#004AC6] dark:group-hover:text-blue-400">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-slate-900 dark:text-white truncate group-hover:text-[#004AC6] dark:group-hover:text-blue-400">
             {fullName}
           </p>
-          <div className="mt-0.5 flex items-center gap-1 min-w-0">
+          <div className="mt-0.5 min-w-0">
             <RoleBadge globalRole={globalRole} size="xs" />
           </div>
-          {title && <p className="text-[10.5px] text-[#434655] dark:text-slate-400 truncate mt-0.5">{title}</p>}
+          {title && <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{title}</p>}
         </div>
       </button>
       {trailing}

@@ -30,9 +30,11 @@ import {
   buildTaskCode,
   computeUnitWorkloadMetrics,
   computeWorkProgress,
+  formatWhatsAppUrl,
   isTaskOverdue,
   mapTaskStatusToPrimaryBucket,
   parseGoogleDriveFileId,
+  sanitizeLinkedinUrl,
 } from './tasks.ts';
 import type { GovernanceSnapshot } from './types.ts';
 
@@ -380,5 +382,25 @@ describe('Task Management & Workload Radar Rules', () => {
       'https://docs.google.com/spreadsheets/d/8AbCdEfGhIjKlMnOpQrStUv12345/preview',
     );
   });
+
+  it('sanitizes LinkedIn URLs securely and formats Turkish WhatsApp numbers', () => {
+    assert.equal(
+      sanitizeLinkedinUrl('https://www.linkedin.com/in/pinar-cmp'),
+      'https://www.linkedin.com/in/pinar-cmp',
+    );
+    assert.equal(
+      sanitizeLinkedinUrl('linkedin.com/in/efe-ozkan'),
+      'https://linkedin.com/in/efe-ozkan',
+    );
+    assert.equal(sanitizeLinkedinUrl('javascript:alert(1)'), '');
+    assert.equal(sanitizeLinkedinUrl('https://evil.example/in/fake'), '');
+    assert.equal(sanitizeLinkedinUrl(''), '');
+
+    assert.equal(formatWhatsAppUrl('0532 111 22 33'), 'https://wa.me/905321112233');
+    assert.equal(formatWhatsAppUrl('+90 533 444 55 66'), 'https://wa.me/905334445566');
+    assert.equal(formatWhatsAppUrl('5351234567'), 'https://wa.me/905351234567');
+    assert.equal(formatWhatsAppUrl('12345'), '');
+  });
 });
+
 

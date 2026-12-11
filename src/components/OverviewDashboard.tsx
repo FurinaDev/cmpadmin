@@ -1,585 +1,757 @@
-import { useEffect, useState, useCallback, type FormEvent } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  CheckCircle2,
+  Circle,
+  Calendar,
+  ArrowRight,
+  Plus,
+  Bell,
+  Clock,
+  Check,
+  Music,
+  ShieldCheck,
+} from 'lucide-react';
 import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
 import {
   GLOBAL_ROLE_LABELS,
-  TASK_PRIORITY_LABELS,
   type DashboardPersona,
-  type GlobalRole,
-  type TaskPriority,
   type UnitRecord,
+  type UserSummary,
 } from '../domain/types.ts';
-import { RoleBadge } from './ui/CmpUi.tsx';
+import { mapTaskStatusToPrimaryBucket, TASK_BUCKET_STYLES } from '../domain/tasks.ts';
 
 interface OverviewDashboardProps {
-  user: { id: number; fullName: string; globalRole: GlobalRole; title: string };
+  user: UserSummary;
   dashboardPersona: DashboardPersona;
-  units?: (UnitRecord & { hasAccess?: boolean })[];
-  onNavigatePath: (path: string, extra?: { taskId?: number; unitId?: number }) => void;
+  units: (UnitRecord & { hasAccess?: boolean })[];
+  users?: UserSummary[];
+  onNavigatePath: (path: string) => void;
   onTasksChanged?: () => void;
+}
+
+interface OverviewPayload {
+  todayIstanbul: string;
+  persona: DashboardPersona;
+  kpis: {
+    activeUnits: number;
+    accessibleUnits: number;
+    openTasks: number;
+    completedTasks: number;
+    overdueTasks: number;
+    myOpenTasks: number;
+    pendingApprovals: number;
+    openResolutions: number;
+    activeUsers: number | null;
+    visibleProductions: number;
+  };
+  todayTasks: {
+    id: number;
+    code: string;
+    title: string;
+    status: string;
+    priority: string;
+    unitId: number | null;
+    unitName: string | null;
+    dueDate: string | null;
+    assigneeId: number | null;
+    assigneeName: string | null;
+  }[];
+  myTasks: {
+    id: number;
+    code: string;
+    title: string;
+    status: string;
+    priority: string;
+    unitId: number | null;
+    unitName: string | null;
+    dueDate: string | null;
+    assigneeId: number | null;
+    assigneeName: string | null;
+  }[];
+  upcomingDates: {
+    id: string;
+    kind: 'calendar' | 'task' | 'production';
+    title: string;
+    date: string;
+    subtitle: string;
+    path: string;
+  }[];
+  pendingApprovals: {
+    id: number;
+    title: string;
+    category: string;
+    status: string;
+    unitName: string | null;
+    createdAt: string;
+  }[];
+  officialAnnouncements: {
+    id: number;
+    title: string;
+    authorName: string;
+    publishedAt: string;
+    requiresAcknowledgement: boolean;
+    acknowledged: boolean;
+  }[];
+  unitCapacityBreakdown: {
+    unitId: number;
+    unitSlug: string;
+    unitName: string;
+    memberCount: number;
+    coordinatorName: string | null;
+    responsibleName: string | null;
+    openTasks: number;
+    completedTasks: number;
+    overdueTasks: number;
+  }[];
+  visibleProductions: {
+    id: number;
+    title: string;
+    concertDate: string;
+    venue: string;
+    status: string;
+    accessibilityStatus: string;
+  }[];
+  coordinatedUnits: { unitId: number; unitName: string; unitSlug: string }[];
+  delegatedSummary: { unitId: number; unitName: string; unitSlug: string; delegatedPermissions: string[] }[];
+}
+
+function getCompactRoleSubtitle(
+  user: UserSummary,
+  persona: DashboardPersona,
+  data: OverviewPayload | null,
+): string {
+  if (user.globalRole === 'general_artistic_director') return 'Genel Sanat Yönetmeni';
+  if (user.globalRole === 'secretary_general') return 'Genel Sekreter';
+  if (persona === 'unit_coordinator' && data?.coordinatedUnits?.length) {
+    return `${data.coordinatedUnits[0].unitName.replace(' Koordinatörlüğü', '')} Koordinatörü`;
+  }
+  if (persona === 'unit_responsible' && data?.delegatedSummary?.length) {
+    return `${data.delegatedSummary[0].unitName.replace(' Koordinatörlüğü', '')} Sorumlusu`;
+  }
+  return GLOBAL_ROLE_LABELS[user.globalRole] || 'Kurumsal Üye';
 }
 
 export function OverviewDashboard({
   user,
   dashboardPersona,
-  units = [],
+  units,
+  users = [],
   onNavigatePath,
   onTasksChanged,
 }: OverviewDashboardProps) {
-  const [overview, setOverview] = useState<any>(null);
-  const [approvals, setApprovals] = useState<any[]>([]);
+  const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 1-line quick task add state
+  const [leftTab, setLeftTab] = useState<'today' | 'mine'>('today');
+  const [rightTab, setRightTab] = useState<'upcoming' | 'announcements' | 'approvals'>('upcoming');
+
   const [quickTitle, setQuickTitle] = useState('');
   const [quickUnitId, setQuickUnitId] = useState<string>('');
-  const [quickSaving, setQuickSaving] = useState(false);
-  const [quickFeedback, setQuickFeedback] = useState<string | null>(null);
+  const [quickAssigneeId, setQuickAssigneeId] = useState<string>(String(user.id));
+  const [creating, setCreating] = useState(false);
+  const [togglingIds, setTogglingIds] = useState<Set<number>>(new Set());
 
-  // Action states
-  const [completingTaskIds, setCompletingTaskIds] = useState<Record<number, boolean>>({});
-  const [busyApprovalId, setBusyApprovalId] = useState<number | null>(null);
-  const [ackBusyId, setAckBusyId] = useState<number | null>(null);
-
-  const isGAD = user.globalRole === 'general_artistic_director';
-  const isSG = user.globalRole === 'secretary_general';
-  const isExec = isGAD || isSG;
-  const isAdvisory = dashboardPersona === 'advisory_board';
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadOverview = useCallback(async () => {
     try {
-      const [ov, ap] = await Promise.all([
-        apiRequest<any>('/dashboard/overview'),
-        isExec
-          ? apiRequest<{ approvals: any[] } | any[]>('/approvals').catch(() => ({ approvals: [] }))
-          : Promise.resolve({ approvals: [] }),
-      ]);
-      setOverview(ov);
-      setApprovals(Array.isArray(ap) ? ap : ap.approvals ?? []);
+      const payload = await apiRequest<OverviewPayload>('/dashboard/overview');
+      setData(payload);
+      setError(null);
     } catch (err: any) {
-      setError(err?.message || 'Ana sayfa verileri alınamadı.');
+      setError(err?.message || 'Veriler yüklenemedi.');
     } finally {
       setLoading(false);
     }
-  }, [isExec]);
+  }, []);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadOverview();
+  }, [loadOverview]);
 
-  const accessibleUnits: (UnitRecord & { hasAccess?: boolean })[] =
-    overview?.accessibleUnits ?? units.filter((u) => u.isActive && (u.hasAccess || isExec));
+  const activeUnits = useMemo(
+    () => units.filter((u) => u.isActive && (u.hasAccess || user.globalRole === 'general_artistic_director' || user.globalRole === 'secretary_general')),
+    [units, user.globalRole],
+  );
+
+  const assignableUsers = useMemo(() => {
+    const active = users.filter((u) => u.isActive && u.globalRole !== 'external_collaborator');
+    const roleOrder: Record<string, number> = {
+      general_artistic_director: 0,
+      secretary_general: 1,
+      member: 2,
+      ensemble_only: 3,
+      advisory_board: 4,
+    };
+    return [...active].sort((a, b) => (roleOrder[a.globalRole] ?? 9) - (roleOrder[b.globalRole] ?? 9) || a.fullName.localeCompare(b.fullName, 'tr'));
+  }, [users]);
 
   useEffect(() => {
-    if (quickUnitId === '' && accessibleUnits.length > 0 && !isExec) {
-      setQuickUnitId(String(accessibleUnits[0].id));
+    if (!quickUnitId && activeUnits.length > 0 && user.globalRole !== 'general_artistic_director' && user.globalRole !== 'secretary_general') {
+      setQuickUnitId(String(activeUnits[0].id));
     }
-  }, [accessibleUnits, isExec, quickUnitId]);
+  }, [activeUnits, quickUnitId, user.globalRole]);
 
-  async function handleQuickTaskSubmit(e: FormEvent) {
+  const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const title = quickTitle.trim();
-    if (!title || quickSaving) return;
-
-    const resolvedUnitId =
-      quickUnitId !== ''
-        ? Number(quickUnitId)
-        : isExec
-          ? null
-          : accessibleUnits[0]?.id ?? null;
-
-    setQuickSaving(true);
-    setQuickFeedback(null);
+    if (quickTitle.trim().length < 2) return;
+    setCreating(true);
     try {
       await apiRequest('/tasks', {
         method: 'POST',
         body: {
-          title,
-          unitId: resolvedUnitId,
-          assigneeId: user.id,
-          priority: 'normal',
+          title: quickTitle.trim(),
+          unitId: quickUnitId ? Number(quickUnitId) : null,
+          assigneeId: quickAssigneeId ? Number(quickAssigneeId) : user.id,
+          dueDate: data?.todayIstanbul || new Date().toISOString().slice(0, 10),
           status: 'planned',
-          dueDate: overview?.todayIstanbul || null,
+          priority: 'normal',
         },
       });
       setQuickTitle('');
-      setQuickFeedback('Görev eklendi');
-      setTimeout(() => setQuickFeedback(null), 2200);
-      await loadData();
+      await loadOverview();
       onTasksChanged?.();
     } catch (err: any) {
-      setError(err?.message || 'Görev oluşturulamadı.');
+      setError(err?.message || 'Görev eklenemedi.');
     } finally {
-      setQuickSaving(false);
+      setCreating(false);
     }
-  }
+  };
 
-  async function handleCompleteTask(taskId: number) {
-    if (completingTaskIds[taskId]) return;
-    setCompletingTaskIds((prev) => ({ ...prev, [taskId]: true }));
+  const handleQuickToggleDone = async (taskId: number, currentStatus: string) => {
+    setTogglingIds((prev) => new Set(prev).add(taskId));
     try {
+      const nextStatus = currentStatus === 'completed' ? 'in_progress' : 'completed';
       await apiRequest(`/tasks/${taskId}`, {
         method: 'PATCH',
-        body: { status: 'completed' },
+        body: { status: nextStatus },
       });
-      await loadData();
+      await loadOverview();
       onTasksChanged?.();
-    } catch (err: any) {
-      setError(err?.message || 'Görev tamamlanamadı.');
     } finally {
-      setCompletingTaskIds((prev) => ({ ...prev, [taskId]: false }));
+      setTogglingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
     }
-  }
+  };
 
-  async function handleApprovalDecision(id: number, status: 'approved' | 'revision_requested' | 'rejected') {
-    setBusyApprovalId(id);
-    try {
-      await apiRequest(`/approvals/${id}`, { method: 'PATCH', body: { status } });
-      await loadData();
-    } catch (err: any) {
-      setError(err?.message || 'Onay güncellenemedi.');
-    } finally {
-      setBusyApprovalId(null);
-    }
-  }
+  const handleAckAnnouncement = async (announcementId: number) => {
+    await apiRequest(`/announcements/${announcementId}/acknowledge`, { method: 'POST' });
+    await loadOverview();
+  };
 
-  async function handleAcknowledgeAnnouncement(id: number) {
-    setAckBusyId(id);
-    try {
-      await apiRequest(`/announcements/${id}/acknowledge`, { method: 'POST' });
-      await loadData();
-    } finally {
-      setAckBusyId(null);
-    }
-  }
-
-  if (loading && !overview) {
+  if (loading && !data) {
     return (
-      <div className="space-y-5 animate-pulse">
-        <div className="h-28 rounded-2xl bg-[#EFECE4] dark:bg-slate-800/60" />
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 h-72 rounded-2xl bg-[#EFECE4] dark:bg-slate-800/60" />
-          <div className="lg:col-span-5 h-72 rounded-2xl bg-[#EFECE4] dark:bg-slate-800/60" />
+      <div className="space-y-3 animate-pulse">
+        <div className="h-12 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+        <div className="h-12 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-7 h-72 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+          <div className="lg:col-span-5 h-72 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
         </div>
       </div>
     );
   }
 
-  if (error && !overview) {
-    return (
-      <div className="p-6 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-sm text-rose-700 dark:text-rose-300">
-        {error}
-      </div>
-    );
-  }
+  const persona = data?.persona || dashboardPersona;
+  const isAdvisory = persona === 'advisory_board';
+  const isEnsemble = persona === 'ensemble_member';
+  const isExec = user.globalRole === 'general_artistic_director' || user.globalRole === 'secretary_general';
 
-  const todayTasks: any[] = overview?.todayTasks ?? [];
-  const myTasks: any[] = overview?.myTasks ?? [];
-  const upcomingDates: any[] = overview?.upcomingDates ?? [];
-  const pendingApprovals = approvals.filter((a) => a.status === 'submitted' || a.status === 'under_review');
-  const unreadAnnouncements = (overview?.officialAnnouncements ?? []).filter((a: any) => !a.acknowledged);
-  const unitCapacityBreakdown: any[] = overview?.unitCapacityBreakdown ?? [];
+  const todayTasks = data?.todayTasks || [];
+  const myTasks = data?.myTasks || [];
+  const upcomingDates = data?.upcomingDates || [];
+  const pendingApprovals = data?.pendingApprovals || [];
+  const announcements = data?.officialAnnouncements || [];
+  const unitsSummary = data?.unitCapacityBreakdown || [];
+  const productions = data?.visibleProductions || [];
 
-  const todayTaskIds = new Set(todayTasks.map((t) => t.id));
-  const assignedOutsideToday = myTasks.filter((t) => !todayTaskIds.has(t.id));
+  const activeTaskList = leftTab === 'today' ? todayTasks : myTasks;
+
+  const formattedToday = data?.todayIstanbul
+    ? new Date(`${data.todayIstanbul}T12:00:00`).toLocaleDateString('tr-TR', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '';
+
+  const roleSubtitle = getCompactRoleSubtitle(user, persona, data);
 
   return (
-    <div className="space-y-6 cmp-enter">
-      {/* Clean Editorial Header + 1-Line Inline Task Quick Add */}
-      <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1C1C] dark:text-white">
-                Merhaba, {user.fullName}
-              </h1>
-              <RoleBadge globalRole={user.globalRole} />
-            </div>
-            <p className="text-xs sm:text-sm text-[#4A4E5A] dark:text-slate-400 mt-1">
-              {user.title || GLOBAL_ROLE_LABELS[user.globalRole]} ·{' '}
-              {formatIstanbulDate(overview?.todayIstanbul || new Date().toISOString())}
-            </p>
-          </div>
+    <div className="space-y-3.5 cmp-enter">
+      {/* Compact Header Row — Zero duplicate role text, zero red overflowing tag */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+        <div className="min-w-0">
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
+            Merhaba, {user.fullName}
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+            <span className="font-medium text-[#004AC6] dark:text-blue-400">{roleSubtitle}</span>
+            {formattedToday && (
+              <>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span>{formattedToday}</span>
+              </>
+            )}
+          </p>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Restrained inline KPI counters — no heavy metric cards */}
+        <div className="flex flex-wrap items-center gap-3 text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigatePath('/tasks')}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 hover:border-[#004AC6]/50 transition-colors cursor-pointer cmp-interactive"
+          >
+            <span className="w-2 h-2 rounded-full bg-indigo-500" />
+            <span className="text-slate-500 dark:text-slate-400">Açık</span>
+            <span className="font-bold text-slate-900 dark:text-white tabular-nums">{data?.kpis.openTasks ?? 0}</span>
+          </button>
+          {(data?.kpis.overdueTasks ?? 0) > 0 && (
             <button
               type="button"
               onClick={() => onNavigatePath('/tasks')}
-              className="h-9 px-3.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-rose-700 dark:text-rose-300 cursor-pointer cmp-interactive"
             >
-              <span className="material-symbols-outlined text-[16px] text-[#004AC6]">task_alt</span>
-              Tüm İşler
+              <Clock className="w-3.5 h-3.5" />
+              <span>Geciken</span>
+              <span className="font-bold tabular-nums">{data?.kpis.overdueTasks}</span>
             </button>
+          )}
+          {isExec && pendingApprovals.length > 0 && (
             <button
               type="button"
-              onClick={() => onNavigatePath('/calendar')}
-              className="h-9 px-3.5 rounded-xl border border-[#E5E1D8] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F7F5F0] dark:hover:bg-slate-800 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              onClick={() => setRightTab('approvals')}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 cursor-pointer cmp-interactive"
             >
-              <span className="material-symbols-outlined text-[16px] text-[#004AC6]">calendar_month</span>
-              Takvim
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Onay</span>
+              <span className="font-bold tabular-nums">{pendingApprovals.length}</span>
             </button>
-          </div>
-        </div>
-
-        {!isAdvisory && (
-          <form
-            onSubmit={handleQuickTaskSubmit}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-[#E5E1D8] dark:border-slate-800"
-          >
-            <div className="flex-1 flex items-center gap-2 px-3.5 h-10 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 focus-within:border-[#004AC6]">
-              <span className="material-symbols-outlined text-[18px] text-[#004AC6] shrink-0">add_task</span>
-              <input
-                type="text"
-                value={quickTitle}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                placeholder="Bugün yapılacak hızlı bir görev ekleyin (Enter ile kaydedin)..."
-                aria-label="Hızlı görev ekle"
-                className="flex-1 bg-transparent text-sm text-[#1A1C1C] dark:text-white placeholder:text-[#4A4E5A]/70 focus:outline-none"
-              />
-            </div>
-
-            {accessibleUnits.length > 1 && (
-              <select
-                value={quickUnitId}
-                onChange={(e) => setQuickUnitId(e.target.value)}
-                aria-label="Görev birimi"
-                className="h-10 px-3 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 text-xs font-medium text-[#1A1C1C] dark:text-slate-200"
-              >
-                {isExec && <option value="">Kurum Geneli</option>}
-                {accessibleUnits.map((u) => (
-                  <option key={u.id} value={String(u.id)}>
-                    {u.name.replace(' Koordinatörlüğü', '')}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="submit"
-              disabled={quickSaving || !quickTitle.trim()}
-              className="h-10 px-4 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] disabled:opacity-45 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
-            >
-              {quickSaving ? 'Ekleniyor...' : 'Hızlı Ekle'}
-            </button>
-
-            {quickFeedback && (
-              <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 px-2 self-center">
-                ✓ {quickFeedback}
-              </span>
-            )}
-          </form>
-        )}
-
-        {error && (
-          <div role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-            {error}
-          </div>
-        )}
-      </section>
-
-      {/* Main 2-Column Daily Work Surface */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left 7 Cols: Today's Tasks + Assigned to Me */}
-        <div className="lg:col-span-7 space-y-5">
-          {/* Bugün Yapılacaklarım */}
-          <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">
-                  Bugün Yapılacaklarım
-                </h2>
-                <p className="text-xs text-[#4A4E5A] dark:text-slate-400 mt-0.5">
-                  Termin tarihi bugün/geçmiş veya öncelikli işleriniz · Kutucuğa basarak tek tıkla tamamlayın
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigatePath('/tasks')}
-                className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer shrink-0"
-              >
-                İşler →
-              </button>
-            </div>
-
-            {todayTasks.length === 0 ? (
-              <div className="py-7 text-center rounded-xl border border-dashed border-[#E5E1D8] dark:border-slate-800 text-xs text-[#4A4E5A] dark:text-slate-400">
-                Bugün için bekleyen acil işiniz yok. Yukarıdan yeni bir görev ekleyebilirsiniz.
-              </div>
-            ) : (
-              <ul className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
-                {todayTasks.map((t) => {
-                  const isOverdue = t.dueDate && String(t.dueDate).slice(0, 10) < (overview?.todayIstanbul || '');
-                  const busy = Boolean(completingTaskIds[t.id]);
-                  return (
-                    <li key={t.id} className="py-3 first:pt-1 last:pb-1 flex items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleCompleteTask(t.id)}
-                        aria-label={`${t.title} görevini tamamlandı işaretle`}
-                        title="Tamamlandı olarak işaretle"
-                        className="h-5 w-5 rounded-md border-2 border-[#004AC6]/60 hover:border-[#004AC6] hover:bg-[#004AC6]/10 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
-                      >
-                        {busy && <span className="h-2.5 w-2.5 rounded-xs bg-[#004AC6] animate-pulse" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onNavigatePath('/tasks', { taskId: t.id })}
-                        className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 hover:opacity-80 cursor-pointer"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white truncate">
-                            {t.title}
-                          </p>
-                          <p className="text-[11px] text-[#4A4E5A] dark:text-slate-400 truncate mt-0.5">
-                            {t.unitName ? t.unitName.replace(' Koordinatörlüğü', '') : 'Kurum Geneli'} ·{' '}
-                            {TASK_PRIORITY_LABELS[t.priority as TaskPriority] || t.priority}
-                          </p>
-                        </div>
-                        <span
-                          className={`font-mono text-xs shrink-0 tabular-nums ${
-                            isOverdue
-                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                              : 'text-[#4A4E5A] dark:text-slate-400'
-                          }`}
-                        >
-                          {t.dueDate ? formatIstanbulDate(t.dueDate) : 'Bugün'}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {/* Bana Atanan İşler */}
-          <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">
-                Bana Atanan Diğer İşler
-              </h2>
-              <span className="text-xs font-mono text-[#4A4E5A] dark:text-slate-400 tabular-nums">
-                {assignedOutsideToday.length} açık
-              </span>
-            </div>
-
-            {assignedOutsideToday.length === 0 ? (
-              <p className="text-xs text-[#4A4E5A] dark:text-slate-400 py-3">
-                Yukarıdaki liste dışında üzerinize atanmış açık görev bulunmuyor.
-              </p>
-            ) : (
-              <ul className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
-                {assignedOutsideToday.slice(0, 6).map((t) => {
-                  const busy = Boolean(completingTaskIds[t.id]);
-                  return (
-                    <li key={t.id} className="py-2.5 flex items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleCompleteTask(t.id)}
-                        aria-label={`${t.title} görevini tamamlandı işaretle`}
-                        title="Tamamlandı olarak işaretle"
-                        className="h-5 w-5 rounded-md border border-[#4A4E5A]/45 hover:border-[#004AC6] hover:bg-[#004AC6]/10 flex items-center justify-center shrink-0 cursor-pointer"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => onNavigatePath('/tasks', { taskId: t.id })}
-                        className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 hover:opacity-80 cursor-pointer"
-                      >
-                        <span className="text-sm font-medium text-[#1A1C1C] dark:text-slate-100 truncate">
-                          {t.title}
-                        </span>
-                        <span className="font-mono text-xs text-[#4A4E5A] dark:text-slate-400 shrink-0 tabular-nums">
-                          {t.dueDate ? formatIstanbulDate(t.dueDate) : 'Tarihsiz'}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </div>
-
-        {/* Right 5 Cols: Conditional Pending Approvals + Upcoming Dates + Unread Announcements */}
-        <div className="lg:col-span-5 space-y-5">
-          {isExec && pendingApprovals.length > 0 && (
-            <section className="rounded-2xl bg-[#1A202C] dark:bg-[#192235] text-white p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-white">Bekleyen Onaylar</h2>
-                <span className="px-2.5 py-0.5 rounded-lg bg-white/15 font-mono text-xs tabular-nums">
-                  {pendingApprovals.length}
-                </span>
-              </div>
-              <div className="space-y-2.5">
-                {pendingApprovals.slice(0, 4).map((item) => (
-                  <div key={item.id} className="p-3.5 rounded-xl bg-white/8 border border-white/10 space-y-2">
-                    <p className="text-[11px] font-mono uppercase text-amber-300">
-                      {item.category} {item.unitName ? `· ${item.unitName}` : ''}
-                    </p>
-                    <p className="text-sm font-semibold text-white">{item.title}</p>
-                    {isGAD && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <button
-                          type="button"
-                          disabled={busyApprovalId === item.id}
-                          onClick={() => handleApprovalDecision(item.id, 'approved')}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Onayla
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyApprovalId === item.id}
-                          onClick={() => handleApprovalDecision(item.id, 'revision_requested')}
-                          className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium cursor-pointer"
-                        >
-                          Revizyon
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyApprovalId === item.id}
-                          onClick={() => handleApprovalDecision(item.id, 'rejected')}
-                          className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 text-xs font-medium cursor-pointer"
-                        >
-                          Reddet
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Yaklaşan Tarihler */}
-          <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">Yaklaşan Tarihler</h2>
-              <button
-                type="button"
-                onClick={() => onNavigatePath('/calendar')}
-                className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer"
-              >
-                Takvimi Aç →
-              </button>
-            </div>
-
-            {upcomingDates.length === 0 ? (
-              <p className="text-xs text-[#4A4E5A] dark:text-slate-400 py-4">
-                Yaklaşan takvim kaydı veya termin tarihi bulunmuyor.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
-                {upcomingDates.slice(0, 6).map((item: any) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() =>
-                      onNavigatePath(item.path || '/calendar', item.taskId ? { taskId: item.taskId } : undefined)
-                    }
-                    className="w-full text-left py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3 hover:opacity-80 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#1A1C1C] dark:text-white truncate">{item.title}</p>
-                      <p className="text-[11px] text-[#4A4E5A] dark:text-slate-400 truncate">{item.subtitle}</p>
-                    </div>
-                    <span className="font-mono text-xs text-[#004AC6] dark:text-blue-400 shrink-0 tabular-nums">
-                      {formatIstanbulDate(item.date)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Unread Announcements (conditional) */}
-          {unreadAnnouncements.length > 0 && (
-            <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">Resmi Duyurular</h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigatePath('/announcements')}
-                  className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  Tümü →
-                </button>
-              </div>
-              <div className="space-y-3">
-                {unreadAnnouncements.slice(0, 2).map((ann: any) => (
-                  <div key={ann.id} className="p-3 rounded-xl bg-[#F7F5F0] dark:bg-slate-900 space-y-1.5">
-                    <p className="text-xs font-semibold text-[#1A1C1C] dark:text-white">{ann.title}</p>
-                    <p className="text-xs text-[#4A4E5A] dark:text-slate-400 line-clamp-2">{ann.body}</p>
-                    <button
-                      type="button"
-                      disabled={ackBusyId === ann.id}
-                      onClick={() => void handleAcknowledgeAnnouncement(ann.id)}
-                      className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      {ann.requiresAcknowledgement ? 'Okudum & Teyit Et' : 'Okundu İşaretle'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
           )}
         </div>
       </div>
 
-      {/* Calm Unit Progress List for Execs */}
-      {isExec && unitCapacityBreakdown.length > 0 && (
-        <section className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">Birim Durumu</h2>
-              <p className="text-xs text-[#4A4E5A] dark:text-slate-400 mt-0.5">
-                Koordinatörlüklerin mevcut görev ilerlemesi ve açık iş yoğunluğu
-              </p>
+      {error && (
+        <div role="alert" className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {/* Compact 1-Line Quick Task Bar with Unit + Assignee (supports assigning directly to Pınar Hanım / GAD / team) */}
+      {!isAdvisory && !isEnsemble && (
+        <form
+          onSubmit={handleQuickAdd}
+          className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 p-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+        >
+          <div className="flex items-center gap-2 flex-1 min-w-[200px] px-2">
+            <Plus className="w-4 h-4 text-[#004AC6] shrink-0" />
+            <input
+              type="text"
+              value={quickTitle}
+              onChange={(e) => setQuickTitle(e.target.value)}
+              placeholder="Hızlı görev ekle..."
+              className="w-full bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+            />
+          </div>
+          {activeUnits.length > 0 && (
+            <select
+              aria-label="Birim"
+              value={quickUnitId}
+              onChange={(e) => setQuickUnitId(e.target.value)}
+              className="h-8 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#004AC6]"
+            >
+              {isExec && <option value="">Kurum Geneli</option>}
+              {activeUnits.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name.replace(' Koordinatörlüğü', '')}
+                </option>
+              ))}
+            </select>
+          )}
+          {assignableUsers.length > 0 && (
+            <select
+              aria-label="Atanan kişi"
+              value={quickAssigneeId}
+              onChange={(e) => setQuickAssigneeId(e.target.value)}
+              className="h-8 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 max-w-[200px] focus:outline-none focus:border-[#004AC6]"
+            >
+              {assignableUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.id === user.id ? `${u.fullName} (Ben)` : u.fullName}
+                  {u.globalRole === 'general_artistic_director'
+                    ? ' · GSY'
+                    : u.globalRole === 'secretary_general'
+                      ? ' · GS'
+                      : ''}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="submit"
+            disabled={creating || quickTitle.trim().length < 2}
+            className="h-8 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] disabled:opacity-40 text-white text-xs font-semibold shrink-0 cursor-pointer cmp-interactive"
+          >
+            {creating ? 'Ekleniyor...' : 'Ekle'}
+          </button>
+        </form>
+      )}
+
+      {/* Ensemble Musician Compact Strip */}
+      {isEnsemble && (
+        <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-4">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Music className="w-4 h-4 text-[#004AC6]" />
+              Ensemble Prodüksiyonlarım
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigatePath('/ensemble')}
+              className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              Çalışma Alanı <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {productions.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">Aktif prodüksiyon ataması bulunmuyor.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {productions.slice(0, 4).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onNavigatePath('/ensemble')}
+                  className="text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-[#004AC6]/50 transition-colors cursor-pointer cmp-card-lift"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{p.title}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {p.concertDate ? formatIstanbulDate(p.concertDate) : 'Tarih planlanıyor'}
+                    {p.venue ? ` · ${p.venue}` : ''}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Core 2-Column Workspace — Internally scrollable lists so page fits cleanly above fold */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        {/* Left: Tasks Card (Bugün / Bana Atananlar tabs) */}
+        <section className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col h-[320px] sm:h-[340px]">
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setLeftTab('today')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  leftTab === 'today'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Bugün <span className="ml-1 text-[11px] tabular-nums opacity-75">{todayTasks.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeftTab('mine')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  leftTab === 'mine'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Bana Atananlar <span className="ml-1 text-[11px] tabular-nums opacity-75">{myTasks.length}</span>
+              </button>
             </div>
             <button
               type="button"
-              onClick={() => onNavigatePath('/governance')}
-              className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+              onClick={() => onNavigatePath('/tasks')}
+              className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
             >
-              Ekip & Birimler →
+              Tümü <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {unitCapacityBreakdown.map((u) => {
-              const total = (u.openTasks ?? 0) + (u.completedTasks ?? 0);
-              const pct = total > 0 ? Math.round(((u.completedTasks ?? 0) / total) * 100) : 0;
+          <div className="flex-1 overflow-y-auto mt-2 pr-1">
+            {activeTaskList.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500 py-8">
+                <CheckCircle2 className="w-7 h-7 text-emerald-500/70 mb-2" />
+                <p className="font-medium text-slate-600 dark:text-slate-300">
+                  {leftTab === 'today' ? 'Bugün için açık iş yok.' : 'Size atanmış açık görev bulunmuyor.'}
+                </p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {activeTaskList.map((task) => {
+                  const isDone = task.status === 'completed';
+                  const bucket = mapTaskStatusToPrimaryBucket(task.status);
+                  const style = TASK_BUCKET_STYLES[bucket];
+                  const isOverdue = Boolean(task.dueDate && data?.todayIstanbul && task.dueDate.slice(0, 10) < data.todayIstanbul && !isDone);
+                  return (
+                    <li
+                      key={task.id}
+                      className="py-2 flex items-center justify-between gap-2.5 group hover:bg-slate-50/80 dark:hover:bg-slate-800/40 px-2 -mx-2 rounded-xl transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          disabled={togglingIds.has(task.id)}
+                          onClick={() => void handleQuickToggleDone(task.id, task.status)}
+                          aria-label={isDone ? 'Yeniden aç' : 'Tamamlandı işaretle'}
+                          className={`text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer shrink-0 ${
+                            togglingIds.has(task.id) ? 'cmp-check-pop' : ''
+                          }`}
+                        >
+                          {isDone ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          ) : (
+                            <Circle className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigatePath(`/tasks?openTask=${task.id}`)}
+                          className="text-left min-w-0 flex-1 cursor-pointer"
+                        >
+                          <p className={`text-xs font-medium truncate ${isDone ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white group-hover:text-[#004AC6] dark:group-hover:text-blue-400'}`}>
+                            {task.title}
+                          </p>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            <span className={`w-1.5 h-1.5 rounded-full ${style.dotClass}`} />
+                            <span>{style.label}</span>
+                            {task.unitName && (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">{task.unitName.replace(' Koordinatörlüğü', '')}</span>
+                              </>
+                            )}
+                            {task.assigneeName && leftTab === 'today' && (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">{task.assigneeName}</span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+                      </div>
+                      {task.dueDate && (
+                        <span
+                          className={`text-[11px] tabular-nums shrink-0 ${
+                            isOverdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {formatIstanbulDate(task.dueDate)}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {/* Right: Tabbed Calendar / Announcements / Approvals Card */}
+        <section className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col h-[320px] sm:h-[340px]">
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setRightTab('upcoming')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  rightTab === 'upcoming'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Yaklaşan <span className="ml-0.5 text-[11px] opacity-75 tabular-nums">{upcomingDates.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('announcements')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  rightTab === 'announcements'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Duyuru <span className="ml-0.5 text-[11px] opacity-75 tabular-nums">{announcements.length}</span>
+              </button>
+              {isExec && (
+                <button
+                  type="button"
+                  onClick={() => setRightTab('approvals')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    rightTab === 'approvals'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Onay <span className="ml-0.5 text-[11px] opacity-75 tabular-nums">{pendingApprovals.length}</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onNavigatePath(
+                  rightTab === 'upcoming' ? '/calendar' : rightTab === 'announcements' ? '/announcements' : '/secretariat',
+                )
+              }
+              className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              Aç <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto mt-2 pr-1">
+            {rightTab === 'upcoming' && (
+              upcomingDates.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-xs text-slate-400 py-8">
+                  <Calendar className="w-6 h-6 mb-2 opacity-60" />
+                  <p>Yaklaşan tarih bulunmuyor.</p>
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {upcomingDates.map((item) => (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigatePath(item.path)}
+                        className="w-full text-left py-2 px-2 -mx-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/40 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{item.title}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{item.subtitle}</p>
+                        </div>
+                        <span className="text-[11px] font-medium text-[#004AC6] dark:text-blue-400 tabular-nums shrink-0">
+                          {formatIstanbulDate(item.date)}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+
+            {rightTab === 'announcements' && (
+              announcements.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-xs text-slate-400 py-8">
+                  <Bell className="w-6 h-6 mb-2 opacity-60" />
+                  <p>Güncel duyuru yok.</p>
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {announcements.map((a) => (
+                    <li key={a.id} className="py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{a.title}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {a.authorName} · {formatIstanbulDate(a.publishedAt)}
+                        </p>
+                      </div>
+                      {a.requiresAcknowledgement && !a.acknowledged && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAckAnnouncement(a.id)}
+                          className="h-7 px-2.5 rounded-lg bg-[#004AC6] hover:bg-[#003DA5] text-white text-[11px] font-semibold shrink-0 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" /> Okudum
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+
+            {rightTab === 'approvals' && (
+              pendingApprovals.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-xs text-slate-400 py-8">
+                  <ShieldCheck className="w-6 h-6 mb-2 text-emerald-500/70" />
+                  <p>Bekleyen onay yok.</p>
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {pendingApprovals.map((ap) => (
+                    <li key={ap.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigatePath('/secretariat')}
+                        className="w-full text-left py-2 px-2 -mx-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/40 flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{ap.title}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {ap.unitName || ap.category}
+                          </p>
+                        </div>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Single-Row Compact 5-Column Unit Status Strip */}
+      {unitsSummary.length > 0 && (
+        <section>
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Birimler
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigatePath('/governance')}
+              className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              Ekip & Birimler <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 cmp-stagger">
+            {unitsSummary.map((u) => {
+              const total = u.openTasks + u.completedTasks;
+              const pct = total > 0 ? Math.round((u.completedTasks / total) * 100) : 0;
               return (
                 <button
                   key={u.unitId}
                   type="button"
                   onClick={() => onNavigatePath(`/units/${u.unitSlug}`)}
-                  className="text-left p-4 rounded-xl bg-[#F7F5F0]/70 dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-800 hover:border-[#004AC6]/50 transition-colors space-y-2.5 cursor-pointer"
+                  className="text-left rounded-xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 hover:border-[#004AC6]/60 p-3 cmp-card-lift cursor-pointer"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white leading-snug">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                       {u.unitName.replace(' Koordinatörlüğü', '')}
                     </p>
-                    <span className="font-mono text-xs font-semibold text-[#004AC6] dark:text-blue-400 tabular-nums shrink-0">
-                      %{pct}
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                      {u.memberCount} kişi
                     </span>
                   </div>
-                  <div className="h-1.5 rounded-full bg-[#E5E1D8] dark:bg-slate-800 overflow-hidden">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                    {u.coordinatorName || 'Koordinatör atanmadı'}
+                  </p>
+                  <div className="mt-2 h-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-[#004AC6] transition-all"
+                      className="h-full rounded-full bg-[#004AC6] cmp-poll-bar"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-[#4A4E5A] dark:text-slate-400 tabular-nums">
-                    <span>{u.openTasks ?? 0} açık · {u.completedTasks ?? 0} bitti</span>
-                    <span className={(u.overdueTasks ?? 0) > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}>
-                      {u.overdueTasks ?? 0} geciken
-                    </span>
+                  <div className="mt-1.5 flex items-center justify-between text-[10.5px] tabular-nums text-slate-500 dark:text-slate-400">
+                    <span>{u.openTasks} açık</span>
+                    {u.overdueTasks > 0 ? (
+                      <span className="text-rose-600 dark:text-rose-400 font-semibold">{u.overdueTasks} geciken</span>
+                    ) : (
+                      <span>%{pct}</span>
+                    )}
                   </div>
                 </button>
               );

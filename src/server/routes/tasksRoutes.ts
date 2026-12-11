@@ -186,7 +186,16 @@ export function createTasksRouter(): Router {
       !isExecutive(req.user!) &&
       !hasUnitPermission(authz, numericUnitId, 'assign_tasks')
     ) {
-      return res.status(403).json({ error: 'Bu birimde başka üyelere görev atama yetkiniz bulunmamaktadır.' });
+      const targetAssignee = await dbClient.get<{ globalRole: string }>(
+        'SELECT global_role AS globalRole FROM users WHERE id = ? AND is_active = 1',
+        [finalAssigneeId],
+      );
+      const isTargetExecutive =
+        targetAssignee?.globalRole === 'general_artistic_director' ||
+        targetAssignee?.globalRole === 'secretary_general';
+      if (!isTargetExecutive) {
+        return res.status(403).json({ error: 'Bu birimde başka üyelere görev atama yetkiniz bulunmamaktadır.' });
+      }
     }
 
     const { taskId, code } = await dbClient.transaction(async (tx) => {
@@ -344,6 +353,16 @@ export function createTasksRouter(): Router {
             `${existing.code} görevi başarıyla tamamlandı.`,
           ]);
         }
+      }
+    }
+
+    if (assigneeId !== undefined) {
+      const nextAssignee = assigneeId ? Number(assigneeId) : null;
+      if (nextAssignee && nextAssignee !== existing.assigneeId && nextAssignee !== req.user!.id) {
+        await dbClient.run(
+          'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
+          [nextAssignee, 'task', `Görev atandı: ${existing.code}`, String(title || existing.code), '/tasks'],
+        );
       }
     }
 

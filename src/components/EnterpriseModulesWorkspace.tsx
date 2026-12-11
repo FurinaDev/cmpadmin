@@ -611,11 +611,11 @@ export function EnterpriseModulesWorkspace({
   };
 
   const inputClass =
-    'text-xs bg-[#F7F5F0] dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl px-3 py-2.5 text-[#1A1C1C] dark:text-slate-100 focus:outline-none focus:border-[#004AC6]';
+    'text-xs bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-xl px-3 py-2.5 text-[#1A1C1C] dark:text-slate-100 focus:outline-none focus:border-[#004AC6]';
 
   return (
     <div className="space-y-6 cmp-enter">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#E5E1D8] dark:border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#E2E8F0] dark:border-slate-800">
         <div>
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#004AC6] dark:text-blue-400">
             {meta.eyebrow}
@@ -629,7 +629,7 @@ export function EnterpriseModulesWorkspace({
         <button
           type="button"
           onClick={() => void loadData()}
-          className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-[#E5E1D8] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-slate-200 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-xl text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 cursor-pointer shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           Yenile
@@ -651,7 +651,7 @@ export function EnterpriseModulesWorkspace({
       {/* Domain-Specific Inline Creation Form */}
       <form
         onSubmit={handleCreate}
-        className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+        className="bg-white dark:bg-[#161B22] border border-[#E2E8F0] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
       >
         <h2 className="text-sm font-bold text-[#1A1C1C] dark:text-white">
           {section === 'open_calls' ? 'Yeni Açık Çağrı Oluştur' : 'Yeni Kayıt Ekle'}
@@ -813,13 +813,13 @@ export function EnterpriseModulesWorkspace({
       </form>
 
       {section === 'open_calls' && openCallsList.length > 0 && (
-        <div className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3 border-b border-[#E5E1D8] dark:border-slate-800 bg-[#F7F5F0] dark:bg-slate-900/60 flex items-center justify-between">
+        <div className="bg-white dark:bg-[#161B22] border border-[#E2E8F0] dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-[#E2E8F0] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60 flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
               Yayındaki Açık Çağrılar ({openCallsList.length})
             </span>
           </div>
-          <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
+          <div className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
             {openCallsList.map((call) => (
               <div key={call.id} className="p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -835,7 +835,7 @@ export function EnterpriseModulesWorkspace({
                   disabled={busyId === call.id}
                   aria-label={`${call.title} açık çağrısını sil`}
                   onClick={() => void handleDelete(call.id)}
-                  className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  className="p-2 rounded-xl border border-[#E2E8F0] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -846,8 +846,8 @@ export function EnterpriseModulesWorkspace({
       )}
 
       {/* Main Records List with Edit & Delete */}
-      <div className="bg-white dark:bg-[#161B22] border border-[#E5E1D8] dark:border-slate-800 rounded-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E5E1D8] dark:border-slate-800 flex items-center justify-between bg-[#F7F5F0] dark:bg-slate-900/60">
+      <div className="bg-white dark:bg-[#161B22] border border-[#E2E8F0] dark:border-slate-800 rounded-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E2E8F0] dark:border-slate-800 flex items-center justify-between bg-[#F8FAFC] dark:bg-slate-900/60">
           <span className="text-xs font-semibold uppercase tracking-wider text-[#434655] dark:text-slate-400">
             {section === 'open_calls' ? `Kör Jüri Başvuruları (${items.length})` : `Kayıtlı Öğeler (${items.length})`}
           </span>
@@ -861,7 +861,7 @@ export function EnterpriseModulesWorkspace({
               : 'Bu modülde henüz kayıt bulunmuyor. Yukarıdaki formdan gerçek kurumsal kayıt oluşturabilirsiniz.'}
           </div>
         ) : (
-          <div className="divide-y divide-[#E5E1D8] dark:divide-slate-800">
+          <div className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
             {items.map((item) => {
               const displayTitle =
                 item.title ||
@@ -889,7 +889,7 @@ export function EnterpriseModulesWorkspace({
               return (
                 <div
                   key={item.id}
-                  className="p-4 sm:px-5 flex flex-col gap-3 hover:bg-[#F7F5F0] dark:hover:bg-slate-900/40 transition-colors"
+                  className="p-4 sm:px-5 flex flex-col gap-3 hover:bg-[#F8FAFC] dark:hover:bg-slate-900/40 transition-colors"
                 >
                   {isEditing ? (
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-center">
@@ -959,7 +959,7 @@ export function EnterpriseModulesWorkspace({
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] cursor-pointer"
+                          className="p-2 rounded-xl border border-[#E2E8F0] dark:border-slate-700 text-[#434655] cursor-pointer"
                           aria-label="Düzenlemeyi iptal et"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -972,7 +972,7 @@ export function EnterpriseModulesWorkspace({
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{displayTitle}</span>
                           {item.status && (
-                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#EFECE4] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[#434655] dark:text-slate-300">
                               {STATUS_TR[item.status] || item.status}
                             </span>
                           )}
@@ -1015,7 +1015,7 @@ export function EnterpriseModulesWorkspace({
                               </span>
                               <span className="font-mono tabular-nums">{stageNum} / 13</span>
                             </div>
-                            <div className="w-64 max-w-full h-1.5 bg-[#EFECE4] dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div className="w-64 max-w-full h-1.5 bg-[#F1F5F9] dark:bg-slate-800 rounded-full overflow-hidden">
                               <div
                                 className="h-full bg-[#004AC6] rounded-full transition-all"
                                 style={{ width: `${Math.round((stageNum / 13) * 100)}%` }}
@@ -1040,7 +1040,7 @@ export function EnterpriseModulesWorkspace({
                           type="button"
                           aria-label={`${displayTitle} düzenle`}
                           onClick={() => startEdit(item)}
-                          className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#EFECE4] dark:hover:bg-slate-800 cursor-pointer"
+                          className="p-2 rounded-xl border border-[#E2E8F0] dark:border-slate-700 text-[#434655] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -1050,7 +1050,7 @@ export function EnterpriseModulesWorkspace({
                             disabled={busyId === item.id}
                             aria-label={`${displayTitle} sil`}
                             onClick={() => void handleDelete(item.id)}
-                            className="p-2 rounded-xl border border-[#E5E1D8] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            className="p-2 rounded-xl border border-[#E2E8F0] dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

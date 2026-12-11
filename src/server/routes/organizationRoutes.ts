@@ -30,12 +30,13 @@ import {
   type AuthzContext,
 } from '../../domain/authorization.ts';
 import { resolveUnitBlueprint } from '../../domain/moduleRegistry.ts';
-import { computeUnitWorkloadMetrics, getIstanbulTodayIso, isTaskOverdue } from '../../domain/tasks.ts';
+import { computeUnitWorkloadMetrics, getIstanbulTodayIso, isTaskOverdue, sanitizeLinkedinUrl } from '../../domain/tasks.ts';
 import { dbClient, getGovernanceSnapshotAsync, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql, utcOffsetSql } from '../database/client.ts';
 import { generateOpaqueToken, hashPassword, hashToken, isValidEmail, safeJsonParse } from '../security.ts';
 import { requireAuth, requireInternalUser, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
+import { sendHostingerMail } from '../integrations/hostingerMail.ts';
 
 export async function buildUnitRecordsAsync(authz?: AuthzContext): Promise<
   (UnitRecord & {
@@ -647,6 +648,7 @@ export function createOrganizationRouter(): Router {
         globalRole: GlobalRole;
         title: string;
         phone: string;
+        linkedinUrl: string;
         skillsJson: string;
         isActive: number;
         accountStatus?: AccountStatus;
@@ -657,7 +659,7 @@ export function createOrganizationRouter(): Router {
         createdAt: string;
       }>(
         `SELECT id, email, archived_email AS archivedEmail, full_name AS fullName, global_role AS globalRole,
-                title, phone, skills_json AS skillsJson, is_active AS isActive,
+                title, phone, linkedin_url AS linkedinUrl, skills_json AS skillsJson, is_active AS isActive,
                 account_status AS accountStatus, email_verified AS emailVerified,
                 must_reset_password AS mustResetPassword, frozen_at AS frozenAt,
                 archived_at AS archivedAt, created_at AS createdAt
@@ -691,6 +693,7 @@ export function createOrganizationRouter(): Router {
           globalRole: u.globalRole,
           title: u.title,
           phone: canSeePrivate ? u.phone || '' : '',
+          linkedinUrl: u.linkedinUrl || '',
           skills: canSeePrivate ? safeJsonParse<string[]>(u.skillsJson, []) : [],
           isActive: Boolean(u.isActive),
           accountStatus: resolvedStatus,
@@ -709,7 +712,7 @@ export function createOrganizationRouter(): Router {
 
   // Direct institutional user creation (GAD, Secretary General, HR Coordinator, HR Unit Responsible)
   router.post('/users', requireAuth, async (req: AuthedRequest, res) => {
-    const { fullName, email, password, globalRole, title, phone, skills, unitId, unitIds } = req.body ?? {};
+    const { fullName, email, password, globalRole, title, phone, linkedinUrl, skills, unitId, unitIds } = req.body ?? {};
     const allowedRoles: GlobalRole[] = [
       'general_artistic_director',
       'secretary_general',
@@ -730,6 +733,8 @@ export function createOrganizationRouter(): Router {
     const rawPassword = String(password || '');
     const cleanTitle = String(title || '').trim();
     const cleanPhone = String(phone || '').trim();
+    const rawLinkedin = String(linkedinUrl || '').trim();
+    const cleanLinkedin = rawLinkedin ? sanitizeLinkedinUrl(rawLinkedin) : '';
 
     if (cleanName.length < 2) {
       return res.status(400).json({ error: 'Lütfen en az 2 karakterli geçerli bir ad soyad girin.' });
@@ -739,6 +744,9 @@ export function createOrganizationRouter(): Router {
     }
     if (rawPassword.length < 8) {
       return res.status(400).json({ error: 'Başlangıç parolası en az 8 karakter olmalıdır.' });
+    }
+    if (rawLinkedin && !cleanLinkedin) {
+      return res.status(400).json({ error: 'Lütfen geçerli bir LinkedIn profil adresi girin (örn. https://linkedin.com/in/...).' });
     }
 
     const existing = await dbClient.get<{ id: number; isActive: number }>(
@@ -774,9 +782,9 @@ export function createOrganizationRouter(): Router {
 
     const createdUserId = await dbClient.transaction(async (tx) => {
       const ins = await tx.run(
-        `INSERT INTO users (email, full_name, password_hash, global_role, title, phone, skills_json, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-        [cleanEmail, cleanName, passwordHash, requestedRole, cleanTitle, cleanPhone, JSON.stringify(parsedSkills)],
+        `INSERT INTO users (email, full_name, password_hash, global_role, title, phone, linkedin_url, skills_json, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [cleanEmail, cleanName, passwordHash, requestedRole, cleanTitle, cleanPhone, cleanLinkedin, JSON.stringify(parsedSkills)],
       );
       const newId = Number(ins.lastInsertRowid);
 
@@ -927,12 +935,14 @@ export function createOrganizationRouter(): Router {
       globalRole: GlobalRole;
       title: string;
       phone: string;
+      linkedinUrl: string;
       skillsJson: string;
       emailVerified: number;
       accountStatus: AccountStatus;
     }>(
       `SELECT id, email, full_name AS fullName, global_role AS globalRole, title, phone,
-              skills_json AS skillsJson, email_verified AS emailVerified, account_status AS accountStatus
+              linkedin_url AS linkedinUrl, skills_json AS skillsJson, email_verified AS emailVerified,
+              account_status AS accountStatus
        FROM users WHERE id = ?`,
       [targetId],
     );
@@ -950,7 +960,7 @@ export function createOrganizationRouter(): Router {
       return res.status(403).json({ error: permCheck.reason });
     }
 
-    const { fullName, email, title, phone, globalRole, emailVerified, skills, unitIds } = req.body ?? {};
+    const { fullName, email, title, phone, linkedinUrl, globalRole, emailVerified, skills, unitIds } = req.body ?? {};
     const nextName = fullName !== undefined ? String(fullName).trim() : target.fullName;
     if (nextName.length < 2) {
       return res.status(400).json({ error: 'Ad soyad en az 2 karakter olmalıdır.' });
@@ -996,6 +1006,19 @@ export function createOrganizationRouter(): Router {
 
     const nextTitle = title !== undefined ? String(title).trim() : target.title;
     const nextPhone = phone !== undefined ? String(phone).trim() : target.phone;
+    let nextLinkedin = target.linkedinUrl || '';
+    if (linkedinUrl !== undefined) {
+      const rawLi = String(linkedinUrl || '').trim();
+      if (!rawLi) {
+        nextLinkedin = '';
+      } else {
+        const validLi = sanitizeLinkedinUrl(rawLi);
+        if (!validLi) {
+          return res.status(400).json({ error: 'Lütfen geçerli bir LinkedIn profil adresi girin (örn. https://linkedin.com/in/...).' });
+        }
+        nextLinkedin = validLi;
+      }
+    }
     const nextEmailVerified = emailVerified !== undefined ? (emailVerified ? 1 : 0) : Number(target.emailVerified ?? 1);
     const nextSkillsJson =
       skills !== undefined
@@ -1017,9 +1040,9 @@ export function createOrganizationRouter(): Router {
     await dbClient.transaction(async (tx) => {
       await tx.run(
         `UPDATE users
-         SET full_name = ?, email = ?, global_role = ?, title = ?, phone = ?, email_verified = ?, skills_json = ?
+         SET full_name = ?, email = ?, global_role = ?, title = ?, phone = ?, linkedin_url = ?, email_verified = ?, skills_json = ?
          WHERE id = ?`,
-        [nextName, nextEmail, nextRole, nextTitle, nextPhone, nextEmailVerified, nextSkillsJson, targetId],
+        [nextName, nextEmail, nextRole, nextTitle, nextPhone, nextLinkedin, nextEmailVerified, nextSkillsJson, targetId],
       );
 
       if (parsedUnitIds !== null && target.accountStatus !== 'archived') {
@@ -1224,15 +1247,15 @@ export function createOrganizationRouter(): Router {
     return res.json({ ok: true, accountStatus: 'active', message: `${target.fullName} hesabı yeniden aktifleştirildi.` });
   });
 
-  // Force password reset & issue single-use token
+  // Force password reset: supports direct temporary password OR single-use reset link + optional SMTP email delivery
   router.post('/users/:id/force-password-reset', requireAuth, async (req: AuthedRequest, res) => {
     const targetId = Number(req.params.id);
     if (!Number.isInteger(targetId) || targetId <= 0) {
       return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
     }
 
-    const target = await dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
-      'SELECT id, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ?',
+    const target = await dbClient.get<{ id: number; email: string; fullName: string; globalRole: GlobalRole }>(
+      'SELECT id, email, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ?',
       [targetId],
     );
     if (!target) {
@@ -1248,8 +1271,33 @@ export function createOrganizationRouter(): Router {
       return res.status(403).json({ error: permCheck.reason });
     }
 
-    const rawToken = generateOpaqueToken(24);
+    const rawNewPassword = req.body?.newPassword ? String(req.body.newPassword) : '';
     const revokeSessions = req.body?.revokeSessions !== false;
+
+    if (rawNewPassword) {
+      if (rawNewPassword.length < 8) {
+        return res.status(400).json({ error: 'Yeni parola en az 8 karakter olmalıdır.' });
+      }
+      await dbClient.transaction(async (tx) => {
+        await tx.run('UPDATE users SET password_hash = ?, must_reset_password = 1 WHERE id = ?', [
+          hashPassword(rawNewPassword),
+          targetId,
+        ]);
+        if (revokeSessions && targetId !== req.user!.id) {
+          await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
+        }
+      });
+      await writeAuditLogAsync(req.user!, 'user_password_reset_direct', 'user', targetId, { revokeSessions });
+      return res.json({
+        ok: true,
+        mode: 'direct',
+        emailSent: false,
+        message: `${target.fullName} için yeni parola atandı ve sonraki girişte parola değişikliği işaretlendi.`,
+      });
+    }
+
+    const rawToken = generateOpaqueToken(24);
+    const resetPath = `/?resetToken=${encodeURIComponent(rawToken)}`;
 
     await dbClient.transaction(async (tx) => {
       await tx.run('UPDATE users SET must_reset_password = 1 WHERE id = ?', [targetId]);
@@ -1263,8 +1311,24 @@ export function createOrganizationRouter(): Router {
       }
     });
 
+    let emailSent = false;
+    const shouldSendEmail = req.body?.sendEmail !== false;
+    if (shouldSendEmail && target.email && isValidEmail(target.email)) {
+      const appUrl = String(process.env.APP_URL || 'https://app.cagdasmuzik.com').replace(/\/$/, '');
+      const fullLink = `${appUrl}${resetPath}`;
+      const smtpRes = await sendHostingerMail({
+        mailboxEmail: process.env.MAIL_SMTP_USER || 'sekreterya@cagdasmuzik.com',
+        fromAddress: process.env.MAIL_SMTP_USER || 'sekreterya@cagdasmuzik.com',
+        toAddress: target.email,
+        subject: 'ÇMP Core — Parola Sıfırlama Bağlantısı',
+        bodyText: `Sayın ${target.fullName},\n\nÇMP Core hesabınız için tek kullanımlık parola sıfırlama bağlantısı oluşturulmuştur (24 saat geçerlidir):\n${fullLink}\n\nSıfırlama Kodu: ${rawToken}\n\nÇağdaş Müzik Platformu`,
+      });
+      emailSent = Boolean(smtpRes.ok);
+    }
+
     await writeAuditLogAsync(req.user!, 'user_force_password_reset', 'user', targetId, {
       revokeSessions,
+      emailSent,
     });
 
     const previewResetToken =
@@ -1272,8 +1336,13 @@ export function createOrganizationRouter(): Router {
 
     return res.json({
       ok: true,
+      mode: 'link',
+      emailSent,
+      resetPath,
       previewResetToken,
-      message: `${target.fullName} için zorunlu parola yenileme işareti ve tek kullanımlık sıfırlama kodu oluşturuldu.`,
+      message: emailSent
+        ? `${target.fullName} (${target.email}) adresine parola sıfırlama bağlantısı gönderildi.`
+        : `${target.fullName} için parola sıfırlama bağlantısı üretildi (SMTP yapılandırılmadığı için bağlantıyı kopyalayıp paylaşabilirsiniz).`,
     });
   });
 
@@ -1508,6 +1577,37 @@ export function createOrganizationRouter(): Router {
 
     await writeAuditLogAsync(req.user!, 'unit_updated', 'unit', unitId, { isActive, officialEmail });
     res.json({ ok: true });
+  });
+
+  router.delete('/units/:id', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole !== 'general_artistic_director') {
+      return res.status(403).json({ error: 'Birim silme yetkisi yalnızca Genel Sanat Yönetmenine aittir.' });
+    }
+    const unitId = Number(req.params.id);
+    if (!Number.isInteger(unitId) || unitId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz birim kimliği.' });
+    }
+    const existing = await dbClient.get<{ id: number; slug: string; name: string }>(
+      'SELECT id, slug, name FROM units WHERE id = ?',
+      [unitId],
+    );
+    if (!existing) {
+      return res.status(404).json({ error: 'Birim bulunamadı.' });
+    }
+
+    await dbClient.transaction(async (tx) => {
+      await tx.run('DELETE FROM active_unit_coordinators WHERE unit_id = ?', [unitId]);
+      await tx.run('DELETE FROM active_unit_responsibles WHERE unit_id = ?', [unitId]);
+      await tx.run('DELETE FROM unit_memberships WHERE unit_id = ?', [unitId]);
+      await tx.run('DELETE FROM unit_office_assignment_history WHERE unit_id = ?', [unitId]);
+      await tx.run('DELETE FROM units WHERE id = ?', [unitId]);
+    });
+
+    await writeAuditLogAsync(req.user!, 'unit_deleted', 'unit', unitId, {
+      slug: existing.slug,
+      name: existing.name,
+    });
+    res.json({ ok: true, message: `${existing.name} kaldırıldı.` });
   });
 
   const assignCoordinator = async (

@@ -1,15 +1,24 @@
 import type { Router } from 'express';
 import {
   canAccessHrRecords,
+  canAccessMeeting,
+  canAccessTask,
   canAccessUnitMailbox,
   canAccessUnitWorkspace,
   canCreateTaskInUnit,
   isExecutive,
   isUnitCoordinator,
 } from '../../domain/authorization.ts';
+import { computeShiftedEventTaskDueDate } from '../../domain/calendar.ts';
 import { buildTaskCode, computeWorkProgress } from '../../domain/tasks.ts';
-import { dbClient, writeAuditLogAsync } from '../db.ts';
-import { hashToken, safeJsonParse } from '../security.ts';
+import {
+  createDedupedNotificationAsync,
+  dbClient,
+  notifyUnitLeadersAsync,
+  writeAuditLogAsync,
+} from '../db.ts';
+import { utcNowSql } from '../database/client.ts';
+import { generateOpaqueToken, hashPassword, hashToken, isValidEmail, safeJsonParse } from '../security.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
 import {
@@ -31,6 +40,9 @@ export function createUnitModulesRouter(): Router {
   // PROJECTS PORTFOLIO (Independent relational module + Milestones + Budget)
   // ============================================================================
   router.get('/projects', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole === 'advisory_board') {
+      return res.status(403).json({ error: 'Bağımsız Danışma Kurulu üyeleri iç proje operasyonlarına erişemez.' });
+    }
     const authz = req.authz!;
     const rows = await dbClient.query<any>(
       `SELECT p.id, p.code, p.title, p.summary, p.unit_id AS unitId, u.name AS unitName,
@@ -51,7 +63,7 @@ export function createUnitModulesRouter(): Router {
 
     const projects = await Promise.all(
       visibleRows.map(async (p) => {
-        const [milestones, updates, openTaskRow] = await Promise.all([
+        const [milestones, updates, rawLinkedTasks] = await Promise.all([
           dbClient.query(
             `SELECT id, project_id AS projectId, title, owner_name AS ownerName,
                     start_date AS startDate, due_date AS dueDate, progress, status
@@ -70,16 +82,101 @@ export function createUnitModulesRouter(): Router {
              ORDER BY pu.entry_date DESC, pu.id DESC`,
             [Number(p.id)],
           ),
-          dbClient.get<{ c: number }>(
-            "SELECT COUNT(*) AS c FROM tasks WHERE project_name LIKE ? AND status NOT IN ('completed', 'cancelled')",
-            [`%${String(p.title || '').split(':')[0]}%`],
+          dbClient.query<any>(
+            `SELECT t.id, t.code, t.title, t.status, t.priority, t.unit_id AS unitId,
+                    t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+                    au.full_name AS assigneeName, t.due_date AS dueDate, t.is_cross_unit AS isCrossUnit
+             FROM tasks t
+             LEFT JOIN users au ON au.id = t.assignee_id
+             WHERE t.project_id = ?
+             ORDER BY CASE t.status WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 1 END,
+                      t.due_date ASC, t.id DESC`,
+            [Number(p.id)],
           ),
         ]);
-        return { ...p, milestones, updates, openTaskCount: Number(openTaskRow?.c || 0) };
+        const linkedTasks = rawLinkedTasks
+          .filter((t) =>
+            canAccessTask(authz, {
+              unitId: t.unitId !== null ? Number(t.unitId) : null,
+              creatorId: Number(t.creatorId),
+              assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+              isCrossUnit: Boolean(t.isCrossUnit),
+            }),
+          )
+          .map((t) => ({
+            id: Number(t.id),
+            code: t.code,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            unitId: t.unitId !== null ? Number(t.unitId) : null,
+            assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+            assigneeName: t.assigneeName || null,
+            dueDate: t.dueDate || null,
+          }));
+        const openTaskCount = linkedTasks.filter(
+          (t) => t.status !== 'completed' && t.status !== 'cancelled',
+        ).length;
+        return { ...p, id: Number(p.id), milestones, updates, tasks: linkedTasks, openTaskCount };
       }),
     );
 
     res.json({ projects });
+  });
+
+  router.get('/projects/:id/tasks', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole === 'advisory_board') {
+      return res.status(403).json({ error: 'Bağımsız Danışma Kurulu üyeleri proje görevlerine erişemez.' });
+    }
+    const projectId = Number(req.params.id);
+    const project = await dbClient.get<{ id: number; unitId: number | null }>(
+      'SELECT id, unit_id AS unitId FROM projects WHERE id = ?',
+      [projectId],
+    );
+    if (!project) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    if (
+      !isExecutive(req.user!) &&
+      project.unitId !== null &&
+      req.user!.globalRole !== 'member' &&
+      !canAccessUnitWorkspace(req.authz!, Number(project.unitId))
+    ) {
+      return res.status(403).json({ error: 'Bu projenin görevlerini görüntüleme yetkiniz yok.' });
+    }
+    const rows = await dbClient.query<any>(
+      `SELECT t.id, t.code, t.title, t.status, t.priority, t.unit_id AS unitId,
+              t.project_id AS projectId, t.meeting_id AS meetingId,
+              t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+              au.full_name AS assigneeName, t.due_date AS dueDate, t.is_cross_unit AS isCrossUnit
+       FROM tasks t
+       LEFT JOIN users au ON au.id = t.assignee_id
+       WHERE t.project_id = ?
+       ORDER BY CASE t.status WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 1 END,
+                t.due_date ASC, t.id DESC`,
+      [projectId],
+    );
+    const tasks = rows
+      .filter((t) =>
+        canAccessTask(req.authz!, {
+          unitId: t.unitId !== null ? Number(t.unitId) : null,
+          creatorId: Number(t.creatorId),
+          assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+          isCrossUnit: Boolean(t.isCrossUnit),
+        }),
+      )
+      .map((t) => ({
+        id: Number(t.id),
+        code: t.code,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        unitId: t.unitId !== null ? Number(t.unitId) : null,
+        projectId: Number(t.projectId),
+        meetingId: t.meetingId !== null ? Number(t.meetingId) : null,
+        assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+        assigneeName: t.assigneeName || null,
+        dueDate: t.dueDate || null,
+      }));
+    res.json({ tasks });
   });
 
   router.post('/projects', requireAuth, async (req: AuthedRequest, res) => {
@@ -153,6 +250,26 @@ export function createUnitModulesRouter(): Router {
         id,
       ],
     );
+    res.json({ ok: true });
+  });
+
+  router.delete('/projects/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = await dbClient.get<{ id: number; code: string; unitId: number | null }>(
+      'SELECT id, code, unit_id AS unitId FROM projects WHERE id = ?',
+      [id],
+    );
+    if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
+    const canDelete =
+      isExecutive(req.user!) ||
+      (existing.unitId !== null && isUnitCoordinator(req.user!.id, Number(existing.unitId), req.authz!.snapshot));
+    if (!canDelete) {
+      return res.status(403).json({ error: 'Projeyi silme yetkisi yönetim ve ilgili birim koordinatörüne aittir.' });
+    }
+    // ON DELETE SET NULL keeps all linked tasks intact while clearing tasks.project_id cleanly
+    await dbClient.run('UPDATE tasks SET project_id = NULL WHERE project_id = ?', [id]);
+    await dbClient.run('DELETE FROM projects WHERE id = ?', [id]);
+    await writeAuditLogAsync(req.user!, 'project_deleted', 'project', id, { code: existing.code });
     res.json({ ok: true });
   });
 
@@ -288,21 +405,65 @@ export function createUnitModulesRouter(): Router {
   });
 
   // ============================================================================
-  // EVENTS PRODUCTION (Run of Show, Technical Rider, Accessibility Checklist)
+  // EVENTS PRODUCTION (Run of Show, Technical Rider, Accessibility, Project Link, Safe Date Shift)
   // ============================================================================
-  router.get('/events', requireAuth, async (_req: AuthedRequest, res) => {
-    const rows = await dbClient.query<any>(
-      `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId,
-              u.name AS unitName, e.event_date AS eventDate, e.venue, e.capacity,
-              e.registered_count AS registeredCount, e.technical_rider AS technicalRider,
-              e.accessibility_summary AS accessibilitySummary, e.created_at AS createdAt
-       FROM events e
-       LEFT JOIN units u ON u.id = e.unit_id
-       ORDER BY e.event_date ASC`,
-    );
+  router.get('/events', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole === 'advisory_board') {
+      return res.status(403).json({ error: 'Bağımsız Danışma Kurulu üyeleri iç etkinlik operasyonlarına erişemez.' });
+    }
+    const authz = req.authz!;
+    const commsUnitId = await getUnitIdBySlugAsync('kurumsal-iletisim');
+    const canSeeComms = isExecutive(req.user!) || (commsUnitId !== null && canAccessUnitWorkspace(authz, commsUnitId));
+
+    const [rows, allEventTasks, allCommsItems, allEventRequests] = await Promise.all([
+      dbClient.query<any>(
+        `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId,
+                u.name AS unitName, e.project_id AS projectId, p.title AS projectTitle,
+                e.owner_id AS ownerId, ou.full_name AS ownerName,
+                e.event_date AS eventDate, e.venue, e.capacity,
+                e.registered_count AS registeredCount, e.technical_rider AS technicalRider,
+                e.accessibility_summary AS accessibilitySummary,
+                COALESCE(e.post_event_notes, '') AS postEventNotes,
+                e.created_at AS createdAt
+         FROM events e
+         LEFT JOIN units u ON u.id = e.unit_id
+         LEFT JOIN projects p ON p.id = e.project_id
+         LEFT JOIN users ou ON ou.id = e.owner_id
+         ORDER BY e.event_date ASC`,
+      ),
+      dbClient.query<any>(
+        `SELECT t.id, t.code, t.title, t.status, t.priority, t.unit_id AS unitId,
+                t.event_id AS eventId, t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+                au.full_name AS assigneeName, t.due_date AS dueDate,
+                COALESCE(t.due_date_locked, 0) AS dueDateLocked, t.is_cross_unit AS isCrossUnit
+         FROM tasks t
+         LEFT JOIN users au ON au.id = t.assignee_id
+         WHERE t.event_id IS NOT NULL`,
+      ),
+      canSeeComms
+        ? dbClient.query<any>(
+            `SELECT c.id, c.title, c.channel, c.stage, c.scheduled_for AS scheduledFor,
+                    c.event_id AS eventId, c.owner_id AS ownerId, u.full_name AS ownerName,
+                    c.approval_status AS approvalStatus
+             FROM comm_content_items c
+             LEFT JOIN users u ON u.id = c.owner_id
+             WHERE c.event_id IS NOT NULL`,
+          )
+        : Promise.resolve([]),
+      dbClient.query<any>(
+        `SELECT r.id, r.code, r.title, r.status, r.request_type AS requestType,
+                r.target_unit_id AS targetUnitId, tu.name AS targetUnitName,
+                r.requester_unit_id AS requesterUnitId, r.requester_id AS requesterId,
+                r.assignee_id AS assigneeId, r.event_id AS eventId, r.due_date AS dueDate
+         FROM cross_unit_requests r
+         JOIN units tu ON tu.id = r.target_unit_id
+         WHERE r.event_id IS NOT NULL`,
+      ),
+    ]);
 
     const events = await Promise.all(
       rows.map(async (e) => {
+        const eid = Number(e.id);
         const [runOfShow, accRows] = await Promise.all([
           dbClient.query(
             `SELECT id, event_id AS eventId, time_slot AS timeSlot, duration_min AS durationMin,
@@ -311,21 +472,66 @@ export function createUnitModulesRouter(): Router {
              FROM event_run_of_show
              WHERE event_id = ?
              ORDER BY time_slot ASC, sort_order ASC`,
-            [Number(e.id)],
+            [eid],
           ),
           dbClient.query<any>(
             `SELECT id, event_id AS eventId, category, requirement, is_completed AS isCompleted, notes
              FROM event_accessibility_items
              WHERE event_id = ?
              ORDER BY id ASC`,
-            [Number(e.id)],
+            [eid],
           ),
         ]);
 
+        const linkedTasks = allEventTasks
+          .filter(
+            (t) =>
+              Number(t.eventId) === eid &&
+              canAccessTask(authz, {
+                unitId: t.unitId !== null ? Number(t.unitId) : null,
+                creatorId: Number(t.creatorId),
+                assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+                isCrossUnit: Boolean(t.isCrossUnit),
+              }),
+          )
+          .map((t) => ({
+            id: Number(t.id),
+            code: t.code,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+            assigneeName: t.assigneeName || null,
+            dueDate: t.dueDate || null,
+            dueDateLocked: Boolean(t.dueDateLocked),
+          }));
+
+        const linkedComms = allCommsItems
+          .filter((c) => Number(c.eventId) === eid)
+          .map((c) => ({ ...c, id: Number(c.id), eventId: Number(c.eventId) }));
+
+        const linkedRequests = allEventRequests
+          .filter(
+            (r) =>
+              Number(r.eventId) === eid &&
+              (isExecutive(req.user!) ||
+                Number(r.requesterId) === req.user!.id ||
+                (r.assigneeId !== null && Number(r.assigneeId) === req.user!.id) ||
+                canAccessUnitWorkspace(authz, Number(r.targetUnitId)) ||
+                (r.requesterUnitId !== null && canAccessUnitWorkspace(authz, Number(r.requesterUnitId)))),
+          )
+          .map((r) => ({ ...r, id: Number(r.id) }));
+
         return {
           ...e,
+          id: eid,
+          projectId: e.projectId !== null && e.projectId !== undefined ? Number(e.projectId) : null,
+          ownerId: e.ownerId !== null && e.ownerId !== undefined ? Number(e.ownerId) : null,
           runOfShow,
           accessibilityItems: accRows.map((item) => ({ ...item, isCompleted: Boolean(item.isCompleted) })),
+          linkedTasks,
+          linkedComms,
+          linkedRequests,
         };
       }),
     );
@@ -334,7 +540,20 @@ export function createUnitModulesRouter(): Router {
   });
 
   router.post('/events', requireAuth, async (req: AuthedRequest, res) => {
-    const { title, eventType, status, unitId, eventDate, venue, capacity, technicalRider, accessibilitySummary } = req.body ?? {};
+    const {
+      title,
+      eventType,
+      status,
+      unitId,
+      projectId,
+      ownerId,
+      eventDate,
+      venue,
+      capacity,
+      technicalRider,
+      accessibilitySummary,
+      postEventNotes,
+    } = req.body ?? {};
     if (!title || !eventDate) return res.status(400).json({ error: 'Etkinlik başlığı ve tarihi zorunludur.' });
 
     const numericUnitId = unitId ? Number(unitId) : await getUnitIdBySlugAsync('etkinlik-yonetimi');
@@ -343,47 +562,203 @@ export function createUnitModulesRouter(): Router {
       (numericUnitId !== null && canAccessUnitWorkspace(req.authz!, numericUnitId));
     if (!canWrite) return res.status(403).json({ error: 'Etkinlik oluşturma yetkiniz bulunmamaktadır.' });
 
+    let resolvedProjectId: number | null = null;
+    if (projectId !== undefined && projectId !== null && projectId !== '') {
+      const proj = await dbClient.get<{ id: number }>('SELECT id FROM projects WHERE id = ?', [Number(projectId)]);
+      if (!proj) return res.status(404).json({ error: 'Bağlanmak istenen proje bulunamadı.' });
+      resolvedProjectId = Number(proj.id);
+    }
+
+    const resolvedOwnerId = ownerId ? Number(ownerId) : req.user!.id;
+
     const ins = await dbClient.run(
-      `INSERT INTO events (title, event_type, status, unit_id, event_date, venue, capacity, technical_rider, accessibility_summary, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (title, event_type, status, unit_id, project_id, owner_id, event_date, venue, capacity, technical_rider, accessibility_summary, post_event_notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         String(title).trim(),
         eventType || 'concert',
         status || 'planning',
         numericUnitId,
+        resolvedProjectId,
+        resolvedOwnerId,
         String(eventDate),
         String(venue || '').trim(),
         Number(capacity) || 150,
         String(technicalRider || '').trim(),
         String(accessibilitySummary || '').trim(),
+        String(postEventNotes || '').trim(),
         req.user!.id,
       ],
     );
 
     const eventId = Number(ins.lastInsertRowid);
-    await writeAuditLogAsync(req.user!, 'event_created', 'event', eventId, { title });
-    res.status(201).json({ id: eventId });
+    await writeAuditLogAsync(req.user!, 'event_created', 'event', eventId, { title, projectId: resolvedProjectId });
+    res.status(201).json({ id: eventId, projectId: resolvedProjectId });
   });
 
   router.patch('/events/:id', requireAuth, async (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
-    const { status, registeredCount, technicalRider, accessibilitySummary } = req.body ?? {};
+    const existing = await dbClient.get<any>(
+      'SELECT id, title, unit_id AS unitId, owner_id AS ownerId, event_date AS eventDate FROM events WHERE id = ?',
+      [id],
+    );
+    if (!existing) return res.status(404).json({ error: 'Etkinlik bulunamadı.' });
+    const evUnitId = existing.unitId !== null ? Number(existing.unitId) : null;
+    if (!isExecutive(req.user!) && (!evUnitId || !canAccessUnitWorkspace(req.authz!, evUnitId))) {
+      return res.status(403).json({ error: 'Bu etkinliği güncelleme yetkiniz bulunmamaktadır.' });
+    }
+
+    const {
+      title,
+      eventDate,
+      venue,
+      projectId,
+      ownerId,
+      status,
+      registeredCount,
+      technicalRider,
+      accessibilitySummary,
+      postEventNotes,
+      shiftLinkedTasks = true,
+    } = req.body ?? {};
+
+    let nextProjectId: number | null = null;
+    if (projectId !== undefined) {
+      if (projectId === null || projectId === '') {
+        nextProjectId = null;
+      } else {
+        const proj = await dbClient.get<{ id: number }>('SELECT id FROM projects WHERE id = ?', [Number(projectId)]);
+        if (!proj) return res.status(404).json({ error: 'Bağlanmak istenen proje bulunamadı.' });
+        nextProjectId = Number(proj.id);
+      }
+    }
+
     await dbClient.run(
       `UPDATE events
-       SET status = COALESCE(?, status),
+       SET title = COALESCE(?, title),
+           event_date = COALESCE(?, event_date),
+           venue = COALESCE(?, venue),
+           project_id = CASE WHEN ? = 1 THEN ? ELSE project_id END,
+           owner_id = CASE WHEN ? = 1 THEN ? ELSE owner_id END,
+           status = COALESCE(?, status),
            registered_count = COALESCE(?, registered_count),
            technical_rider = COALESCE(?, technical_rider),
-           accessibility_summary = COALESCE(?, accessibility_summary)
+           accessibility_summary = COALESCE(?, accessibility_summary),
+           post_event_notes = COALESCE(?, post_event_notes)
        WHERE id = ?`,
       [
+        title !== undefined ? String(title).trim() : null,
+        eventDate !== undefined ? String(eventDate).trim() : null,
+        venue !== undefined ? String(venue).trim() : null,
+        projectId !== undefined ? 1 : 0,
+        nextProjectId,
+        ownerId !== undefined ? 1 : 0,
+        ownerId ? Number(ownerId) : null,
         status || null,
         registeredCount !== undefined ? Number(registeredCount) : null,
         technicalRider !== undefined ? String(technicalRider) : null,
         accessibilitySummary !== undefined ? String(accessibilitySummary) : null,
+        postEventNotes !== undefined ? String(postEventNotes) : null,
         id,
       ],
     );
-    res.json({ ok: true });
+
+    const oldDateIso = String(existing.eventDate || '').slice(0, 10);
+    const newDateIso = eventDate !== undefined ? String(eventDate).trim().slice(0, 10) : oldDateIso;
+    let shiftedTaskCount = 0;
+    let skippedLockedTaskCount = 0;
+
+    // Stage 2D: Safe Event Date Change Cascade (calendar_events + ONLY unlocked tasks + deduplicated notifications)
+    if (eventDate !== undefined && newDateIso && oldDateIso && newDateIso !== oldDateIso) {
+      // 1. Update linked calendar_events preserving time part
+      const linkedCals = await dbClient.query<{ id: number; startAt: string; endAt: string }>(
+        'SELECT id, start_at AS startAt, end_at AS endAt FROM calendar_events WHERE event_id = ?',
+        [id],
+      );
+      for (const cal of linkedCals) {
+        const startTime = String(cal.startAt).includes('T') ? String(cal.startAt).slice(11) : '19:00:00';
+        const endTime = String(cal.endAt).includes('T') ? String(cal.endAt).slice(11) : '21:00:00';
+        await dbClient.run(
+          'UPDATE calendar_events SET start_at = ?, end_at = ?, version = version + 1 WHERE id = ?',
+          [`${newDateIso}T${startTime}`, `${newDateIso}T${endTime}`, Number(cal.id)],
+        );
+      }
+
+      // 2. Shift open linked tasks ONLY if due_date_locked = 0 (never overwrite custom user deadlines!)
+      const linkedTasks = await dbClient.query<{
+        id: number;
+        dueDate: string | null;
+        dueDateLocked: number;
+        assigneeId: number | null;
+      }>(
+        `SELECT id, due_date AS dueDate, COALESCE(due_date_locked, 0) AS dueDateLocked, assignee_id AS assigneeId
+         FROM tasks
+         WHERE event_id = ? AND status NOT IN ('completed', 'cancelled')`,
+        [id],
+      );
+
+      const assigneeIdsToNotify = new Set<number>();
+      if (existing.ownerId && Number(existing.ownerId) !== req.user!.id) {
+        assigneeIdsToNotify.add(Number(existing.ownerId));
+      }
+
+      for (const t of linkedTasks) {
+        if (t.assigneeId && Number(t.assigneeId) !== req.user!.id) {
+          assigneeIdsToNotify.add(Number(t.assigneeId));
+        }
+        if (!shiftLinkedTasks) continue;
+        if (Boolean(t.dueDateLocked)) {
+          skippedLockedTaskCount += 1;
+          continue;
+        }
+        const shifted = computeShiftedEventTaskDueDate({
+          taskDueDate: t.dueDate,
+          dueDateLocked: false,
+          oldEventDate: oldDateIso,
+          newEventDate: newDateIso,
+        });
+        if (shifted) {
+          await dbClient.run('UPDATE tasks SET due_date = ?, updated_at = ? WHERE id = ?', [
+            shifted,
+            utcNowSql(),
+            Number(t.id),
+          ]);
+          shiftedTaskCount += 1;
+        }
+      }
+
+      // 3. Deduplicated notifications to responsible assignees + owning unit leaders
+      const eventLabel = title ? String(title).trim() : existing.title;
+      for (const uid of assigneeIdsToNotify) {
+        await createDedupedNotificationAsync({
+          userId: uid,
+          category: 'event',
+          title: `Etkinlik tarihi değişti: ${eventLabel}`,
+          message: `Yeni tarih: ${newDateIso} (önceki: ${oldDateIso}). ${shiftedTaskCount > 0 ? `${shiftedTaskCount} bağlı hazırlık görevi güncellendi.` : ''}`.trim(),
+          linkPath: '/events',
+          dedupeKey: `event:date:${id}:${newDateIso}:u${uid}`,
+        });
+      }
+      if (evUnitId) {
+        await notifyUnitLeadersAsync({
+          unitId: evUnitId,
+          excludeUserId: req.user!.id,
+          category: 'event',
+          title: `Etkinlik tarihi güncellendi: ${eventLabel}`,
+          message: `${oldDateIso} → ${newDateIso}`,
+          linkPath: '/events',
+          dedupePrefix: `event:date:${id}:${newDateIso}`,
+        });
+      }
+      await writeAuditLogAsync(req.user!, 'event_date_changed', 'event', id, {
+        oldDate: oldDateIso,
+        newDate: newDateIso,
+        shiftedTaskCount,
+        skippedLockedTaskCount,
+      });
+    }
+
+    res.json({ ok: true, shiftedTaskCount, skippedLockedTaskCount });
   });
 
   router.post('/events/:id/run-of-show', requireAuth, async (req: AuthedRequest, res) => {
@@ -482,14 +857,16 @@ export function createUnitModulesRouter(): Router {
       for (const spec of templateSpecs) {
         const code = buildTaskCode(seq++);
         const ins = await tx.run(
-          `INSERT INTO tasks (code, title, description, status, priority, unit_id, event_name, creator_id, assignee_id, due_date, labels_json, is_cross_unit)
-           VALUES (?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, '[]', 0)`,
+          `INSERT INTO tasks (code, title, description, status, priority, unit_id, project_id, event_id, event_name, creator_id, assignee_id, due_date, due_date_locked, labels_json, is_cross_unit)
+           VALUES (?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', 0)`,
           [
             code,
             spec.title,
             `Etkinlik şablonundan otomatik oluşturuldu (${ev.event_date})`,
             spec.priority,
             numericUnitId,
+            ev.project_id ? Number(ev.project_id) : null,
+            eventId,
             ev.title,
             req.user!.id,
             req.user!.id,
@@ -515,86 +892,286 @@ export function createUnitModulesRouter(): Router {
 
   // Consolidated Works Overview (Projects, Events, Funding, Open Calls, Productions with auto-calculated progress %)
   router.get('/works', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole === 'advisory_board') {
+      return res.status(403).json({ error: 'Bağımsız Danışma Kurulu üyeleri iç iş ve proje takibine erişemez.' });
+    }
     const authz = req.authz!;
-    const [allTasks, rawProjects, rawMilestones, rawProjectUpdates, rawEvents, rawFunding, rawOpenCalls, rawProductions, driveLinks] =
-      await Promise.all([
-        dbClient.query<any>('SELECT id, status, project_name AS projectName, event_name AS eventName, unit_id AS unitId FROM tasks'),
-        dbClient.query<any>(
-          `SELECT p.id, p.code, p.title, p.summary, p.unit_id AS unitId, u.name AS unitName,
-                  p.status, p.funder_name AS funderName, p.grant_program AS grantProgram,
-                  p.start_date AS startDate, p.end_date AS endDate, p.created_at AS createdAt
-           FROM projects p LEFT JOIN units u ON u.id = p.unit_id ORDER BY p.created_at DESC`,
-        ),
-        dbClient.query<any>(
-          'SELECT id, project_id AS projectId, title, owner_name AS ownerName, due_date AS dueDate, progress, status FROM project_milestones ORDER BY sort_order ASC, id ASC',
-        ),
-        dbClient.query<any>(
-          `SELECT pu.id, pu.project_id AS projectId, pu.entry_type AS entryType,
-                  pu.content, pu.entry_date AS entryDate, pu.author_id AS authorId,
-                  COALESCE(u.full_name, 'Kurumsal Kullanıcı') AS authorName, pu.created_at AS createdAt
-           FROM project_updates pu
-           LEFT JOIN users u ON u.id = pu.author_id
-           ORDER BY pu.entry_date DESC, pu.id DESC`,
-        ),
-        dbClient.query<any>(
-          `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId, u.name AS unitName,
-                  e.event_date AS eventDate, e.venue, e.capacity, e.registered_count AS registeredCount,
-                  e.technical_rider AS technicalRider, e.accessibility_summary AS accessibilitySummary
-           FROM events e LEFT JOIN units u ON u.id = e.unit_id ORDER BY e.event_date ASC`,
-        ),
-        dbClient.query<any>(
-          `SELECT id, title, funder_name AS funderName, program_category AS programCategory,
-                  official_url AS officialUrl, deadline_date AS deadlineDate,
-                  eligibility_status AS eligibilityStatus, application_status AS applicationStatus,
-                  currency, budget_max AS budgetMax
-           FROM funding_opportunities ORDER BY deadline_date IS NULL, deadline_date ASC, id DESC`,
-        ),
-        dbClient.query<any>(
-          `SELECT id, unit_id AS unitId, title, category, deadline, status, submission_count AS submissionCount, summary
-           FROM artistic_open_calls ORDER BY id DESC`,
-        ),
-        dbClient.query<any>(
-          `SELECT id, title, season_tag AS seasonTag, stage_index AS stageIndex, stage_key AS stageKey,
-                  lead_unit_id AS leadUnitId, target_concert_date AS targetConcertDate,
-                  accessibility_verified AS accessibilityVerified, notes
-           FROM production_lifecycle_items ORDER BY id DESC`,
-        ),
-        dbClient.query<any>('SELECT id, entity_type AS entityType, entity_id AS entityId, title, drive_url AS driveUrl FROM entity_drive_links'),
-      ]);
+    const commsUnitId = await getUnitIdBySlugAsync('kurumsal-iletisim');
+    const canSeeComms = isExecutive(req.user!) || (commsUnitId !== null && canAccessUnitWorkspace(authz, commsUnitId));
+
+    const [
+      allTasks,
+      rawProjects,
+      rawMilestones,
+      rawProjectUpdates,
+      rawEvents,
+      rawFunding,
+      rawOpenCalls,
+      rawProductions,
+      driveLinks,
+      rawComms,
+      rawCrossUnitReqs,
+      rawMeetings,
+    ] = await Promise.all([
+      dbClient.query<any>(
+        `SELECT t.id, t.code, t.title, t.status, t.priority,
+                t.project_id AS projectId, t.project_name AS projectName,
+                t.meeting_id AS meetingId, t.event_id AS eventId, t.event_name AS eventName,
+                COALESCE(t.due_date_locked, 0) AS dueDateLocked,
+                t.unit_id AS unitId, u.name AS unitName,
+                t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+                au.full_name AS assigneeName, t.due_date AS dueDate,
+                t.is_cross_unit AS isCrossUnit
+         FROM tasks t
+         LEFT JOIN units u ON u.id = t.unit_id
+         LEFT JOIN users au ON au.id = t.assignee_id
+         ORDER BY CASE t.status WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 1 END,
+                  t.due_date ASC, t.id DESC`,
+      ),
+      dbClient.query<any>(
+        `SELECT p.id, p.code, p.title, p.summary, p.unit_id AS unitId, u.name AS unitName,
+                p.status, p.funder_name AS funderName, p.grant_program AS grantProgram,
+                p.start_date AS startDate, p.end_date AS endDate, p.created_at AS createdAt
+         FROM projects p LEFT JOIN units u ON u.id = p.unit_id ORDER BY p.created_at DESC`,
+      ),
+      dbClient.query<any>(
+        'SELECT id, project_id AS projectId, title, owner_name AS ownerName, due_date AS dueDate, progress, status FROM project_milestones ORDER BY sort_order ASC, id ASC',
+      ),
+      dbClient.query<any>(
+        `SELECT pu.id, pu.project_id AS projectId, pu.entry_type AS entryType,
+                pu.content, pu.entry_date AS entryDate, pu.author_id AS authorId,
+                COALESCE(u.full_name, 'Kurumsal Kullanıcı') AS authorName, pu.created_at AS createdAt
+         FROM project_updates pu
+         LEFT JOIN users u ON u.id = pu.author_id
+         ORDER BY pu.entry_date DESC, pu.id DESC`,
+      ),
+      dbClient.query<any>(
+        `SELECT e.id, e.title, e.event_type AS eventType, e.status, e.unit_id AS unitId, u.name AS unitName,
+                e.project_id AS projectId, p.title AS projectTitle,
+                e.owner_id AS ownerId, ou.full_name AS ownerName,
+                e.event_date AS eventDate, e.venue, e.capacity, e.registered_count AS registeredCount,
+                e.technical_rider AS technicalRider, e.accessibility_summary AS accessibilitySummary,
+                COALESCE(e.post_event_notes, '') AS postEventNotes
+         FROM events e
+         LEFT JOIN units u ON u.id = e.unit_id
+         LEFT JOIN projects p ON p.id = e.project_id
+         LEFT JOIN users ou ON ou.id = e.owner_id
+         ORDER BY e.event_date ASC`,
+      ),
+      dbClient.query<any>(
+        `SELECT id, title, funder_name AS funderName, program_category AS programCategory,
+                official_url AS officialUrl, deadline_date AS deadlineDate,
+                eligibility_status AS eligibilityStatus, application_status AS applicationStatus,
+                currency, budget_max AS budgetMax
+         FROM funding_opportunities ORDER BY deadline_date IS NULL, deadline_date ASC, id DESC`,
+      ),
+      dbClient.query<any>(
+        `SELECT id, unit_id AS unitId, title, category, deadline, status, submission_count AS submissionCount, summary
+         FROM artistic_open_calls ORDER BY id DESC`,
+      ),
+      dbClient.query<any>(
+        `SELECT id, title, season_tag AS seasonTag, stage_index AS stageIndex, stage_key AS stageKey,
+                lead_unit_id AS leadUnitId, target_concert_date AS targetConcertDate,
+                accessibility_verified AS accessibilityVerified, notes
+         FROM production_lifecycle_items ORDER BY id DESC`,
+      ),
+      dbClient.query<any>(
+        'SELECT id, entity_type AS entityType, entity_id AS entityId, title, drive_url AS driveUrl FROM entity_drive_links',
+      ),
+      canSeeComms
+        ? dbClient.query<any>(
+            `SELECT c.id, c.title, c.channel, c.stage, c.scheduled_for AS scheduledFor,
+                    c.project_id AS projectId, c.event_id AS eventId,
+                    c.owner_id AS ownerId, u.full_name AS ownerName, c.approval_status AS approvalStatus
+             FROM comm_content_items c
+             LEFT JOIN users u ON u.id = c.owner_id
+             WHERE c.project_id IS NOT NULL OR c.event_id IS NOT NULL`,
+          )
+        : Promise.resolve([]),
+      dbClient.query<any>(
+        `SELECT r.id, r.code, r.title, r.status, r.request_type AS requestType, r.priority,
+                r.requester_unit_id AS requesterUnitId, ru.name AS requesterUnitName,
+                r.target_unit_id AS targetUnitId, tu.name AS targetUnitName,
+                r.project_id AS projectId, r.event_id AS eventId,
+                r.requester_id AS requesterId, reqU.full_name AS requesterName,
+                r.assignee_id AS assigneeId, asgU.full_name AS assigneeName,
+                r.due_date AS dueDate, r.response_note AS responseNote
+         FROM cross_unit_requests r
+         LEFT JOIN units ru ON ru.id = r.requester_unit_id
+         JOIN units tu ON tu.id = r.target_unit_id
+         JOIN users reqU ON reqU.id = r.requester_id
+         LEFT JOIN users asgU ON asgU.id = r.assignee_id`,
+      ),
+      dbClient.query<any>(
+        `SELECT m.id, m.title, m.meeting_type AS meetingType, m.unit_id AS unitId,
+                m.scheduled_at AS scheduledAt, m.status, m.created_by AS createdBy
+         FROM board_meetings m`,
+      ),
+    ]);
+
+    const authorizedTasks = allTasks.filter((t) =>
+      canAccessTask(authz, {
+        unitId: t.unitId !== null ? Number(t.unitId) : null,
+        creatorId: Number(t.creatorId),
+        assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+        isCrossUnit: Boolean(t.isCrossUnit),
+      }),
+    );
+
+    const authorizedMeetingsById = new Map<number, any>();
+    for (const m of rawMeetings) {
+      if (
+        canAccessMeeting(authz, {
+          meetingType: m.meetingType,
+          unitId: m.unitId !== null ? Number(m.unitId) : null,
+          createdBy: Number(m.createdBy),
+        })
+      ) {
+        authorizedMeetingsById.set(Number(m.id), {
+          id: Number(m.id),
+          title: m.title,
+          meetingType: m.meetingType,
+          scheduledAt: m.scheduledAt,
+          status: m.status,
+        });
+      }
+    }
+
+    const authorizedRequests = rawCrossUnitReqs.filter(
+      (r) =>
+        isExecutive(req.user!) ||
+        Number(r.requesterId) === req.user!.id ||
+        (r.assigneeId !== null && Number(r.assigneeId) === req.user!.id) ||
+        canAccessUnitWorkspace(authz, Number(r.targetUnitId)) ||
+        (r.requesterUnitId !== null && canAccessUnitWorkspace(authz, Number(r.requesterUnitId))),
+    );
 
     const visibleProjects = rawProjects
       .filter((p) => isExecutive(req.user!) || !p.unitId || req.user!.globalRole === 'member' || canAccessUnitWorkspace(authz, Number(p.unitId)))
       .map((p) => {
-        const ms = rawMilestones.filter((m) => Number(m.projectId) === Number(p.id));
-        const ups = rawProjectUpdates.filter((u) => Number(u.projectId) === Number(p.id));
-        const keyTitle = String(p.title || '').split(':')[0].toLowerCase();
-        const linkedTasks = allTasks.filter(
-          (t) => t.projectName && (String(t.projectName).toLowerCase().includes(keyTitle) || String(t.projectName).toLowerCase() === String(p.code).toLowerCase()),
+        const pid = Number(p.id);
+        const ms = rawMilestones.filter((m) => Number(m.projectId) === pid);
+        const ups = rawProjectUpdates.filter((u) => Number(u.projectId) === pid);
+        const linkedEvents = rawEvents
+          .filter((e) => e.projectId !== null && Number(e.projectId) === pid)
+          .map((e) => ({
+            id: Number(e.id),
+            title: e.title,
+            eventDate: e.eventDate,
+            venue: e.venue,
+            status: e.status,
+            unitName: e.unitName,
+          }));
+        const linkedEventIds = new Set(linkedEvents.map((e) => e.id));
+
+        const linkedTasks = authorizedTasks
+          .filter((t) => t.projectId !== null && t.projectId !== undefined && Number(t.projectId) === pid)
+          .map((t) => ({
+            id: Number(t.id),
+            code: t.code,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            unitName: t.unitName || null,
+            assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+            assigneeName: t.assigneeName || null,
+            dueDate: t.dueDate || null,
+            meetingId: t.meetingId !== null ? Number(t.meetingId) : null,
+            eventId: t.eventId !== null ? Number(t.eventId) : null,
+          }));
+
+        const linkedMeetingIds = Array.from(
+          new Set(linkedTasks.map((t) => t.meetingId).filter((mid): mid is number => mid !== null)),
         );
+        const linkedMeetings = linkedMeetingIds
+          .map((mid) => authorizedMeetingsById.get(mid))
+          .filter(Boolean);
+
+        const linkedComms = rawComms
+          .filter(
+            (c) =>
+              (c.projectId !== null && Number(c.projectId) === pid) ||
+              (c.eventId !== null && linkedEventIds.has(Number(c.eventId))),
+          )
+          .map((c) => ({ ...c, id: Number(c.id) }));
+
+        const linkedRequests = authorizedRequests
+          .filter(
+            (r) =>
+              (r.projectId !== null && Number(r.projectId) === pid) ||
+              (r.eventId !== null && linkedEventIds.has(Number(r.eventId))),
+          )
+          .map((r) => ({ ...r, id: Number(r.id) }));
+
+        const involvedUnitNames = Array.from(
+          new Set(
+            [
+              p.unitName,
+              ...linkedEvents.map((e) => e.unitName),
+              ...linkedTasks.map((t) => t.unitName),
+              ...linkedRequests.map((r) => r.targetUnitName),
+            ].filter(Boolean),
+          ),
+        );
+
         const calc = computeWorkProgress({ milestones: ms, linkedTasks });
         return {
           ...p,
-          id: Number(p.id),
+          id: pid,
           progressPct: calc.progressPct,
           completedCount: calc.completedCount,
           totalCount: calc.totalCount,
           milestones: ms,
           updates: ups,
-          driveLinkCount: driveLinks.filter((d) => d.entityType === 'project' && Number(d.entityId) === Number(p.id)).length,
+          tasks: linkedTasks,
+          events: linkedEvents,
+          meetings: linkedMeetings,
+          commsItems: linkedComms,
+          crossUnitRequests: linkedRequests,
+          involvedUnits: involvedUnitNames,
+          openTaskCount: linkedTasks.filter((t) => t.status !== 'completed' && t.status !== 'cancelled').length,
+          driveLinkCount: driveLinks.filter((d) => d.entityType === 'project' && Number(d.entityId) === pid).length,
         };
       });
 
     const enrichedEvents = rawEvents.map((e) => {
-      const keyTitle = String(e.title || '').toLowerCase();
-      const linkedTasks = allTasks.filter((t) => t.eventName && String(t.eventName).toLowerCase().includes(keyTitle));
+      const eid = Number(e.id);
+      const exactTitle = String(e.title || '').trim().toLowerCase();
+      const linkedTasks = authorizedTasks
+        .filter(
+          (t) =>
+            (t.eventId !== null && Number(t.eventId) === eid) ||
+            (t.eventId === null && t.eventName && String(t.eventName).trim().toLowerCase() === exactTitle),
+        )
+        .map((t) => ({
+          id: Number(t.id),
+          code: t.code,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          assigneeName: t.assigneeName || null,
+          dueDate: t.dueDate || null,
+          dueDateLocked: Boolean(t.dueDateLocked),
+        }));
+      const linkedComms = rawComms
+        .filter((c) => c.eventId !== null && Number(c.eventId) === eid)
+        .map((c) => ({ ...c, id: Number(c.id) }));
+      const linkedRequests = authorizedRequests
+        .filter((r) => r.eventId !== null && Number(r.eventId) === eid)
+        .map((r) => ({ ...r, id: Number(r.id) }));
       const calc = computeWorkProgress({ linkedTasks });
       return {
         ...e,
-        id: Number(e.id),
+        id: eid,
+        projectId: e.projectId !== null && e.projectId !== undefined ? Number(e.projectId) : null,
+        ownerId: e.ownerId !== null && e.ownerId !== undefined ? Number(e.ownerId) : null,
         progressPct: calc.progressPct,
         completedCount: calc.completedCount,
         totalCount: calc.totalCount,
-        driveLinkCount: driveLinks.filter((d) => d.entityType === 'event' && Number(d.entityId) === Number(e.id)).length,
+        linkedTasks,
+        linkedComms,
+        linkedRequests,
+        driveLinkCount: driveLinks.filter((d) => d.entityType === 'event' && Number(d.entityId) === eid).length,
       };
     });
 
@@ -882,23 +1459,47 @@ export function createUnitModulesRouter(): Router {
   // UNIT-SPECIFIC SPECIALIZED MODULES (Comms Content Studio, HR Confidential, Art)
   // ============================================================================
 
-  // 1. Kurumsal İletişim — Content Studio
+  // 1. Kurumsal İletişim — Content Studio (Stage 2D: Project/Event Links + Comms Coordinator Approval)
   router.get('/unit-modules/comms/content', requireAuth, async (req: AuthedRequest, res) => {
     const commsId = await getUnitIdBySlugAsync('kurumsal-iletisim');
     if (!commsId || !canAccessUnitWorkspace(req.authz!, commsId)) {
       return res.status(403).json({ error: 'İçerik Stüdyosu yalnızca Kurumsal İletişim birimi ve Yürütme tarafından görüntülenebilir.' });
     }
-    const items = await dbClient.query(
+    const items = await dbClient.query<any>(
       `SELECT c.id, c.unit_id AS unitId, c.title, c.channel, c.stage,
               c.scheduled_for AS scheduledFor, c.campaign_name AS campaignName,
-              c.copy_text AS copyText, c.owner_id AS ownerId, u.full_name AS ownerName, c.created_at AS createdAt
+              c.copy_text AS copyText, c.owner_id AS ownerId, u.full_name AS ownerName,
+              c.project_id AS projectId, p.title AS projectTitle,
+              c.event_id AS eventId, e.title AS eventTitle,
+              c.request_id AS requestId,
+              COALESCE(c.approval_status, 'not_required') AS approvalStatus,
+              c.approver_id AS approverId, apu.full_name AS approverName,
+              c.approved_at AS approvedAt, c.created_at AS createdAt
        FROM comm_content_items c
        LEFT JOIN users u ON u.id = c.owner_id
+       LEFT JOIN projects p ON p.id = c.project_id
+       LEFT JOIN events e ON e.id = c.event_id
+       LEFT JOIN users apu ON apu.id = c.approver_id
        WHERE c.unit_id = ?
        ORDER BY c.created_at DESC`,
       [commsId],
     );
-    res.json({ items });
+    const hasActiveCommsCoord = req.authz!.snapshot.activeCoordinators.some((c) => c.unitId === commsId);
+    const canApproveContent =
+      isUnitCoordinator(req.user!.id, commsId, req.authz!.snapshot) ||
+      (isExecutive(req.user!) && !hasActiveCommsCoord);
+
+    res.json({
+      items: items.map((c) => ({
+        ...c,
+        id: Number(c.id),
+        projectId: c.projectId !== null && c.projectId !== undefined ? Number(c.projectId) : null,
+        eventId: c.eventId !== null && c.eventId !== undefined ? Number(c.eventId) : null,
+        requestId: c.requestId !== null && c.requestId !== undefined ? Number(c.requestId) : null,
+        ownerId: c.ownerId !== null && c.ownerId !== undefined ? Number(c.ownerId) : null,
+      })),
+      canApproveContent,
+    });
   });
 
   router.post('/unit-modules/comms/content', requireAuth, async (req: AuthedRequest, res) => {
@@ -906,25 +1507,48 @@ export function createUnitModulesRouter(): Router {
     if (!commsId || !canAccessUnitWorkspace(req.authz!, commsId)) {
       return res.status(403).json({ error: 'İçerik oluşturma yetkiniz bulunmamaktadır.' });
     }
-    const { title, channel, stage, scheduledFor, campaignName, copyText } = req.body ?? {};
+    const { title, channel, stage, scheduledFor, campaignName, copyText, ownerId, projectId, eventId } = req.body ?? {};
     if (!title) return res.status(400).json({ error: 'İçerik başlığı zorunludur.' });
 
+    const validStages = ['idea', 'draft', 'review', 'approved', 'scheduled', 'published'];
+    const safeStage = stage === 'requested' || stage === 'drafting' ? (stage === 'drafting' ? 'draft' : 'idea') : validStages.includes(stage) ? stage : 'idea';
+    const resolvedOwnerId = ownerId ? Number(ownerId) : req.user!.id;
+    const resolvedProjectId = projectId ? Number(projectId) : null;
+    const resolvedEventId = eventId ? Number(eventId) : null;
+
     const ins = await dbClient.run(
-      `INSERT INTO comm_content_items (unit_id, title, channel, stage, scheduled_for, campaign_name, copy_text, owner_id, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO comm_content_items (
+         unit_id, title, channel, stage, scheduled_for, campaign_name, copy_text,
+         owner_id, project_id, event_id, approval_status, created_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
       [
         commsId,
         String(title).trim(),
         channel || 'instagram',
-        stage || 'idea',
+        safeStage,
         scheduledFor || null,
         String(campaignName || '').trim(),
         String(copyText || '').trim(),
-        req.user!.id,
+        resolvedOwnerId,
+        resolvedProjectId,
+        resolvedEventId,
         req.user!.id,
       ],
     );
-    res.status(201).json({ id: Number(ins.lastInsertRowid) });
+    const contentId = Number(ins.lastInsertRowid);
+
+    if (resolvedOwnerId !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: resolvedOwnerId,
+        category: 'comms',
+        title: `İçerik görevi atandı: ${String(title).trim()}`,
+        message: scheduledFor ? `Planlanan yayın tarihi: ${String(scheduledFor).slice(0, 10)}` : 'Kurumsal İletişim İçerik Stüdyosu',
+        linkPath: '/units/kurumsal-iletisim',
+        dedupeKey: `comms:owner:${contentId}:u${resolvedOwnerId}`,
+      });
+    }
+
+    res.status(201).json({ id: contentId, projectId: resolvedProjectId, eventId: resolvedEventId });
   });
 
   router.patch('/unit-modules/comms/content/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -932,16 +1556,112 @@ export function createUnitModulesRouter(): Router {
     if (!commsId || !canAccessUnitWorkspace(req.authz!, commsId)) {
       return res.status(403).json({ error: 'İçerik güncelleme yetkiniz bulunmamaktadır.' });
     }
-    const { stage, scheduledFor, copyText } = req.body ?? {};
+    const contentId = Number(req.params.id);
+    const existing = await dbClient.get<any>(
+      'SELECT id, title, owner_id AS ownerId, approval_status AS approvalStatus FROM comm_content_items WHERE id = ? AND unit_id = ?',
+      [contentId, commsId],
+    );
+    if (!existing) return res.status(404).json({ error: 'İçerik kaydı bulunamadı.' });
+
+    const { stage, scheduledFor, copyText, ownerId, projectId, eventId, channel } = req.body ?? {};
+    const validStages = ['idea', 'draft', 'review', 'approved', 'scheduled', 'published'];
+    const normalizedStage =
+      stage === 'drafting'
+        ? 'draft'
+        : stage === 'requested'
+          ? 'idea'
+          : stage && validStages.includes(stage)
+            ? stage
+            : null;
+
     await dbClient.run(
       `UPDATE comm_content_items
        SET stage = COALESCE(?, stage),
-           scheduled_for = COALESCE(?, scheduled_for),
-           copy_text = COALESCE(?, copy_text)
+           channel = COALESCE(?, channel),
+           scheduled_for = CASE WHEN ? = 1 THEN ? ELSE scheduled_for END,
+           copy_text = COALESCE(?, copy_text),
+           owner_id = CASE WHEN ? = 1 THEN ? ELSE owner_id END,
+           project_id = CASE WHEN ? = 1 THEN ? ELSE project_id END,
+           event_id = CASE WHEN ? = 1 THEN ? ELSE event_id END
        WHERE id = ? AND unit_id = ?`,
-      [stage || null, scheduledFor ?? null, copyText !== undefined ? String(copyText) : null, Number(req.params.id), commsId],
+      [
+        normalizedStage,
+        channel || null,
+        scheduledFor !== undefined ? 1 : 0,
+        scheduledFor || null,
+        copyText !== undefined ? String(copyText) : null,
+        ownerId !== undefined ? 1 : 0,
+        ownerId ? Number(ownerId) : null,
+        projectId !== undefined ? 1 : 0,
+        projectId ? Number(projectId) : null,
+        eventId !== undefined ? 1 : 0,
+        eventId ? Number(eventId) : null,
+        contentId,
+        commsId,
+      ],
     );
+
+    const nextOwnerId = ownerId ? Number(ownerId) : null;
+    if (nextOwnerId && nextOwnerId !== Number(existing.ownerId) && nextOwnerId !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: nextOwnerId,
+        category: 'comms',
+        title: `İçerik sorumluluğu size atandı: ${existing.title}`,
+        message: 'Kurumsal İletişim İçerik Stüdyosu üzerinden ilerleyebilirsiniz.',
+        linkPath: '/units/kurumsal-iletisim',
+        dedupeKey: `comms:reassign:${contentId}:u${nextOwnerId}`,
+      });
+    }
+
     res.json({ ok: true });
+  });
+
+  // Institutional Content Approval: Comms Coordinator (NOT defaulting to GAD when a Comms Coordinator is active)
+  router.post('/unit-modules/comms/content/:id/approve', requireAuth, async (req: AuthedRequest, res) => {
+    const commsId = await getUnitIdBySlugAsync('kurumsal-iletisim');
+    if (!commsId) return res.status(404).json({ error: 'Kurumsal İletişim birimi bulunamadı.' });
+    const hasActiveCommsCoord = req.authz!.snapshot.activeCoordinators.some((c) => c.unitId === commsId);
+    const canApprove =
+      isUnitCoordinator(req.user!.id, commsId, req.authz!.snapshot) ||
+      (isExecutive(req.user!) && !hasActiveCommsCoord);
+    if (!canApprove) {
+      return res.status(403).json({
+        error:
+          'İçerik yayın onayı yalnızca Kurumsal İletişim Koordinatörü tarafından verilebilir (koordinatör atanmamışsa Yürütme onaylayabilir).',
+      });
+    }
+
+    const contentId = Number(req.params.id);
+    const existing = await dbClient.get<any>(
+      'SELECT id, title, owner_id AS ownerId, scheduled_for AS scheduledFor FROM comm_content_items WHERE id = ? AND unit_id = ?',
+      [contentId, commsId],
+    );
+    if (!existing) return res.status(404).json({ error: 'İçerik kaydı bulunamadı.' });
+
+    const nextStage = existing.scheduledFor ? 'scheduled' : 'approved';
+    await dbClient.run(
+      `UPDATE comm_content_items
+       SET approval_status = 'approved',
+           stage = ?,
+           approver_id = ?,
+           approved_at = ?
+       WHERE id = ? AND unit_id = ?`,
+      [nextStage, req.user!.id, utcNowSql(), contentId, commsId],
+    );
+
+    if (existing.ownerId && Number(existing.ownerId) !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: Number(existing.ownerId),
+        category: 'comms',
+        title: `İçerik onaylandı: ${existing.title}`,
+        message: `${req.user!.fullName} tarafından onaylandı (${nextStage === 'scheduled' ? 'Yayına Planlandı' : 'Onaylandı'}).`,
+        linkPath: '/units/kurumsal-iletisim',
+        dedupeKey: `comms:approved:${contentId}`,
+      });
+    }
+
+    await writeAuditLogAsync(req.user!, 'comms_content_approved', 'comm_content', contentId, { nextStage });
+    res.json({ ok: true, approvalStatus: 'approved', stage: nextStage });
   });
 
   // 2. İnsan Kaynakları — Strictly Confidential Volunteer Applications & Onboarding
@@ -957,6 +1677,7 @@ export function createUnitModulesRouter(): Router {
               h.skills_json AS skillsJson, h.kvkk_consent AS kvkkConsent,
               h.onboarding_checklist_json AS checklistJson, h.notes,
               h.assigned_to AS assignedTo, u.full_name AS assignedName,
+              h.onboarded_user_id AS onboardedUserId, h.onboarded_at AS onboardedAt,
               h.decision_notes AS decisionNotes, h.created_at AS createdAt
        FROM hr_applications h
        LEFT JOIN users u ON u.id = h.assigned_to
@@ -966,8 +1687,11 @@ export function createUnitModulesRouter(): Router {
     res.json({
       applications: rows.map((r) => ({
         ...r,
+        id: Number(r.id),
         assignedTo: r.assignedTo !== null && r.assignedTo !== undefined ? Number(r.assignedTo) : null,
         assignedName: r.assignedName || null,
+        onboardedUserId: r.onboardedUserId !== null && r.onboardedUserId !== undefined ? Number(r.onboardedUserId) : null,
+        onboardedAt: r.onboardedAt || null,
         decisionNotes: r.decisionNotes || '',
         skills: safeJsonParse<string[]>(r.skillsJson, []),
         kvkkConsent: Boolean(r.kvkkConsent),
@@ -1041,6 +1765,167 @@ export function createUnitModulesRouter(): Router {
       assignedTo: assignedTo !== undefined ? (assignedTo ? Number(assignedTo) : null) : undefined,
     });
     res.json({ ok: true });
+  });
+
+  // Stage 2D: 1-Click Volunteer Acceptance -> Unit Assignment -> Onboarding Tasks (Zero HR PII Leakage)
+  router.post('/unit-modules/hr/applications/:id/onboard', requireAuth, async (req: AuthedRequest, res) => {
+    if (!canAccessHrRecords(req.authz!)) {
+      return res.status(403).json({ error: 'Gönüllü kabul ve oryantasyon işlemi yalnızca yetkili İK ekibine aittir.' });
+    }
+    const appId = Number(req.params.id);
+    const appRow = await dbClient.get<any>('SELECT * FROM hr_applications WHERE id = ?', [appId]);
+    if (!appRow) return res.status(404).json({ error: 'Başvuru kaydı bulunamadı.' });
+    if (appRow.onboarded_user_id) {
+      return res.status(200).json({
+        ok: true,
+        alreadyOnboarded: true,
+        userId: Number(appRow.onboarded_user_id),
+        accountCreated: false,
+        unitSlug: appRow.target_unit_slug || null,
+        createdTasks: [],
+      });
+    }
+
+    const { targetUnitId, targetUnitSlug, createOnboardingTasks = true } = req.body ?? {};
+    let unitRow: { id: number; name: string; slug: string } | undefined;
+    if (targetUnitId) {
+      unitRow = await dbClient.get<{ id: number; name: string; slug: string }>(
+        'SELECT id, name, slug FROM units WHERE id = ?',
+        [Number(targetUnitId)],
+      );
+    } else {
+      const slug = String(targetUnitSlug || appRow.target_unit_slug || '').trim();
+      if (slug) {
+        unitRow = await dbClient.get<{ id: number; name: string; slug: string }>(
+          'SELECT id, name, slug FROM units WHERE slug = ?',
+          [slug],
+        );
+      }
+    }
+    if (!unitRow) {
+      return res.status(400).json({ error: 'Oryantasyon için geçerli bir hedef birim seçilmelidir.' });
+    }
+
+    const email = String(appRow.applicant_email || '').trim().toLowerCase();
+    if (!email || !isValidEmail(email)) {
+      return res.status(400).json({ error: 'Hesap ve birim ataması için geçerli bir başvuru e-posta adresi gereklidir.' });
+    }
+
+    let userId: number;
+    let accountCreated = false;
+    const existingUser = await dbClient.get<{ id: number }>('SELECT id FROM users WHERE LOWER(email) = ?', [email]);
+    if (existingUser) {
+      userId = Number(existingUser.id);
+    } else {
+      const tempPass = `Cmp!${generateOpaqueToken(12)}`;
+      const insUser = await dbClient.run(
+        `INSERT INTO users (email, full_name, password_hash, global_role, title, is_active, account_status, must_reset_password)
+         VALUES (?, ?, ?, 'member', ?, 1, 'active', 1)`,
+        [
+          email,
+          String(appRow.applicant_name).trim(),
+          hashPassword(tempPass),
+          String(appRow.role_interest || 'Gönüllü Ekip Üyesi').trim(),
+        ],
+      );
+      userId = Number(insUser.lastInsertRowid);
+      accountCreated = true;
+    }
+
+    // Assign to target unit idempotently
+    const existingMem = await dbClient.get<{ id: number }>(
+      'SELECT id FROM unit_memberships WHERE unit_id = ? AND user_id = ?',
+      [Number(unitRow.id), userId],
+    );
+    if (!existingMem) {
+      await dbClient.run(
+        'INSERT INTO unit_memberships (unit_id, user_id, is_active) VALUES (?, ?, 1)',
+        [Number(unitRow.id), userId],
+      );
+    } else {
+      await dbClient.run('UPDATE unit_memberships SET is_active = 1 WHERE id = ?', [Number(existingMem.id)]);
+    }
+
+    // Create 2 standard onboarding tasks with ZERO HR PII or confidential notes
+    const createdTasks: { id: number; code: string; title: string }[] = [];
+    if (createOnboardingTasks) {
+      const due7 = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+      const due14 = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+      const specs = [
+        {
+          title: `${unitRow.name} — Oryantasyon ve CMP OS İlk Kurulumu`,
+          desc: 'Yeni ekip üyesi başlangıç adımları: profil güncelleme, birim bilgi bankası ve takvim incelemesi.',
+          dueDate: due7,
+        },
+        {
+          title: `${unitRow.name} — İlk Birim Toplantısı ve Görev Tanışma`,
+          desc: 'Birim koordinatörü ile ilk çalışma planı ve görev akışı değerlendirmesi.',
+          dueDate: due14,
+        },
+      ];
+      const maxRow = await dbClient.get<{ m: number }>('SELECT COALESCE(MAX(id), 0) AS m FROM tasks');
+      let seq = Number(maxRow?.m || 0) + 1;
+      for (const spec of specs) {
+        const code = buildTaskCode(seq++);
+        const insTask = await dbClient.run(
+          `INSERT INTO tasks (code, title, description, status, priority, unit_id, creator_id, assignee_id, due_date, is_cross_unit)
+           VALUES (?, ?, ?, 'planned', 'normal', ?, ?, ?, ?, 0)`,
+          [code, spec.title, spec.desc, Number(unitRow.id), req.user!.id, userId, spec.dueDate],
+        );
+        createdTasks.push({ id: Number(insTask.lastInsertRowid), code, title: spec.title });
+      }
+    }
+
+    const updatedChecklist = [
+      { label: 'KVKK aydınlatma onayı alındı', done: true },
+      { label: 'İlk değerlendirme görüşmesi yapıldı', done: true },
+      { label: `${unitRow.name} birimine atandı ve oryantasyon görevleri oluşturuldu`, done: true },
+    ];
+    await dbClient.run(
+      `UPDATE hr_applications
+       SET stage = 'onboarding',
+           target_unit_slug = ?,
+           onboarded_user_id = ?,
+           onboarded_at = ?,
+           onboarding_checklist_json = ?
+       WHERE id = ?`,
+      [unitRow.slug, userId, utcNowSql(), JSON.stringify(updatedChecklist), appId],
+    );
+
+    await createDedupedNotificationAsync({
+      userId,
+      category: 'onboarding',
+      title: `${unitRow.name} birimine hoş geldiniz`,
+      message: 'Oryantasyon görevleriniz Görevler ekranınızda hazırlandı.',
+      linkPath: '/tasks',
+      dedupeKey: `hr:onboard:welcome:${appId}:u${userId}`,
+    });
+
+    await notifyUnitLeadersAsync({
+      unitId: Number(unitRow.id),
+      excludeUserId: req.user!.id,
+      category: 'onboarding',
+      title: `Yeni ekip üyesi biriminize atandı: ${String(appRow.applicant_name).trim()}`,
+      message: `${unitRow.name} için oryantasyon süreci başlatıldı.`,
+      linkPath: `/units/${unitRow.slug}`,
+      dedupePrefix: `hr:onboard:unit:${appId}`,
+    });
+
+    await writeAuditLogAsync(req.user!, 'hr_applicant_onboarded', 'hr_application', appId, {
+      onboardedUserId: userId,
+      accountCreated,
+      unitId: Number(unitRow.id),
+      onboardingTaskCount: createdTasks.length,
+    });
+
+    res.status(200).json({
+      ok: true,
+      userId,
+      accountCreated,
+      unitId: Number(unitRow.id),
+      unitSlug: unitRow.slug,
+      createdTasks,
+    });
   });
 
   // 3. Sanat Koordinatörlüğü — Repertoire Archive & Open Calls
@@ -1136,6 +2021,9 @@ export function createUnitModulesRouter(): Router {
   // MAIL CENTER (Unit-scoped mailboxes + Hostinger IMAP/SMTP + approval gate)
   // ============================================================================
   router.get('/mail/messages', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.user!.globalRole === 'advisory_board') {
+      return res.status(403).json({ error: 'Bağımsız Danışma Kurulu üyeleri kurumsal birim e-postalarına erişemez.' });
+    }
     const authz = req.authz!;
     const unitFilter = req.query.unitId ? Number(req.query.unitId) : null;
     const folderFilter = req.query.folder ? String(req.query.folder) : null;

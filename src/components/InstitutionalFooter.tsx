@@ -39,7 +39,7 @@ const MODAL_CONTENT: Record<Exclude<InfoModalType, null>, { title: string; body:
   },
 };
 
-export function InstitutionalFooter({ version = '2.7.0', onNavigate }: InstitutionalFooterProps) {
+export function InstitutionalFooter({ version = '4.0.0', onNavigate }: InstitutionalFooterProps) {
   const [activeModal, setActiveModal] = useState<InfoModalType>(null);
   const year = new Date().getFullYear();
 

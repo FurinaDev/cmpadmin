@@ -1,5 +1,9 @@
 import type Database from 'better-sqlite3';
 import type { DelegatedPermissionKey, GovernanceSnapshot } from '../domain/types.ts';
+import {
+  parseNotificationPreferences,
+  shouldDeliverNotification,
+} from '../domain/notificationPolicy.ts';
 import { safeJsonParse } from './security.ts';
 import { createDbClientFromEnv, utcNowSql, type DbClient } from './database/client.ts';
 import { runMigrations } from './database/migrations.ts';
@@ -81,10 +85,11 @@ function ensureSqliteBaseTables(sqlite: Database.Database) {
 
     CREATE TABLE IF NOT EXISTS active_unit_coordinators (
       unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
-      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
       assigned_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
       assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE INDEX IF NOT EXISTS idx_auc_user ON active_unit_coordinators(user_id);
 
     CREATE TABLE IF NOT EXISTS active_unit_responsibles (
       unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
@@ -531,6 +536,39 @@ const CANONICAL_AUTOMATION_RULES = [
     actionConfig: { notifyExecutivesOnFailure: true },
     scheduleCron: '0 18 * * *',
   },
+  {
+    slug: 'project-milestone-reminders',
+    name: 'Proje Kilometre Taşı ve Termin Hatırlatıcısı',
+    description: 'Teslim tarihine 5 gün veya daha az kalan proje kilometre taşları ve proje bitiş tarihleri için proje sorumlusu ile birim koordinatörüne tekilleştirilmiş hatırlatma gönderir.',
+    triggerType: 'schedule_daily',
+    triggerConfig: { lookaheadDays: 5, hourIstanbul: 9, minuteIstanbul: 15 },
+    conditionConfig: { excludeStatuses: ['completed', 'archived'] },
+    actionType: 'remind_project_milestones',
+    actionConfig: { notifyUnitCoordinator: true },
+    scheduleCron: '15 9 * * *',
+  },
+  {
+    slug: 'meeting-action-followup',
+    name: 'Toplantı Sonrası Aksiyon Takibi',
+    description: 'Toplantılardan türetilmiş açık görevlerin teslim tarihini izler; yaklaşan veya geciken aksiyonlarda görevli ve toplantı sorumlusuna takip hatırlatması iletir.',
+    triggerType: 'schedule_daily',
+    triggerConfig: { lookaheadDays: 2, hourIstanbul: 10, minuteIstanbul: 30 },
+    conditionConfig: { requireMeetingLink: true },
+    actionType: 'followup_meeting_actions',
+    actionConfig: { notifyMeetingCreator: true },
+    scheduleCron: '30 10 * * 1-5',
+  },
+  {
+    slug: 'post-event-review-generator',
+    name: 'Etkinlik Sonrası Değerlendirme ve Raporlama Görevi',
+    description: 'Tamamlanmış veya tarihi geçmiş etkinlikler için henüz değerlendirme/raporlama görevi yoksa idempotent biçimde standart değerlendirme görevi oluşturur.',
+    triggerType: 'schedule_daily',
+    triggerConfig: { hourIstanbul: 11, minuteIstanbul: 30 },
+    conditionConfig: { excludeCancelled: true },
+    actionType: 'generate_post_event_review_tasks',
+    actionConfig: { dueOffsetDays: 5 },
+    scheduleCron: '30 11 * * *',
+  },
 ];
 
 export async function seedCanonicalStructureAsync(client: DbClient = dbClient): Promise<void> {
@@ -586,28 +624,26 @@ export async function seedCanonicalStructureAsync(client: DbClient = dbClient): 
     }
   }
 
-  const autoRow = await client.get<{ c: number }>('SELECT COUNT(*) AS c FROM automation_rules');
-  if (Number(autoRow?.c || 0) === 0) {
-    const nextRun = utcNowSql();
-    for (const rule of CANONICAL_AUTOMATION_RULES) {
-      await client.run(
-        `INSERT OR IGNORE INTO automation_rules
-         (slug, name, description, trigger_type, trigger_config_json, condition_config_json, action_type, action_config_json, schedule_cron, timezone, is_enabled, max_retries, next_run_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Europe/Istanbul', 1, 2, ?)`,
-        [
-          rule.slug,
-          rule.name,
-          rule.description,
-          rule.triggerType,
-          JSON.stringify(rule.triggerConfig),
-          JSON.stringify(rule.conditionConfig),
-          rule.actionType,
-          JSON.stringify(rule.actionConfig),
-          rule.scheduleCron,
-          nextRun,
-        ],
-      );
-    }
+  // Always ensure canonical automation rules exist by slug (idempotent on upgrades)
+  const nextRun = utcNowSql();
+  for (const rule of CANONICAL_AUTOMATION_RULES) {
+    await client.run(
+      `INSERT OR IGNORE INTO automation_rules
+       (slug, name, description, trigger_type, trigger_config_json, condition_config_json, action_type, action_config_json, schedule_cron, timezone, is_enabled, max_retries, next_run_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Europe/Istanbul', 1, 2, ?)`,
+      [
+        rule.slug,
+        rule.name,
+        rule.description,
+        rule.triggerType,
+        JSON.stringify(rule.triggerConfig),
+        JSON.stringify(rule.conditionConfig),
+        rule.actionType,
+        JSON.stringify(rule.actionConfig),
+        rule.scheduleCron,
+        nextRun,
+      ],
+    );
   }
 }
 
@@ -724,12 +760,34 @@ export async function seedInitialWorkspaceTemplatesAsync(bootstrapUserId: number
 }
 
 export async function getGovernanceSnapshotAsync(): Promise<GovernanceSnapshot> {
-  const activeCoordinators = await dbClient.query<{ unitId: number; userId: number }>(
-    'SELECT unit_id AS unitId, user_id AS userId FROM active_unit_coordinators',
-  );
-  const respRows = await dbClient.query<{ unitId: number; userId: number; permJson: string }>(
-    'SELECT unit_id AS unitId, user_id AS userId, delegated_permissions_json AS permJson FROM active_unit_responsibles',
-  );
+  const [activeCoordinators, respRows, memberships, boardMembers, boardSettings] = await Promise.all([
+    dbClient.query<{ unitId: number; userId: number }>(
+      'SELECT unit_id AS unitId, user_id AS userId FROM active_unit_coordinators',
+    ),
+    dbClient.query<{ unitId: number; userId: number; permJson: string }>(
+      'SELECT unit_id AS unitId, user_id AS userId, delegated_permissions_json AS permJson FROM active_unit_responsibles',
+    ),
+    dbClient.query<{ unitId: number; userId: number }>(
+      'SELECT unit_id AS unitId, user_id AS userId FROM unit_memberships WHERE is_active = 1',
+    ),
+    dbClient
+      .query<{ userId: number; seatTitle: string; membershipType: 'appointed' | 'ex_officio' }>(
+        `SELECT e.user_id AS userId, e.seat_title AS seatTitle, e.membership_type AS membershipType
+         FROM executive_board_members e
+         JOIN users u ON u.id = e.user_id AND u.is_active = 1
+         WHERE e.is_active = 1`,
+      )
+      .catch(() => []),
+    dbClient
+      .get<{ chairpersonUserId: number | null }>(
+        `SELECT u.id AS chairpersonUserId
+         FROM executive_board_settings s
+         JOIN users u ON u.id = s.chairperson_user_id AND u.is_active = 1
+         WHERE s.id = 1`,
+      )
+      .catch(() => undefined),
+  ]);
+
   const activeResponsibles = respRows.map((r) => ({
     unitId: Number(r.unitId),
     userId: Number(r.userId),
@@ -738,13 +796,17 @@ export async function getGovernanceSnapshotAsync(): Promise<GovernanceSnapshot> 
       [],
     ),
   }));
-  const memberships = await dbClient.query<{ unitId: number; userId: number }>(
-    'SELECT unit_id AS unitId, user_id AS userId FROM unit_memberships WHERE is_active = 1',
-  );
+
   return {
     activeCoordinators: activeCoordinators.map((c) => ({ unitId: Number(c.unitId), userId: Number(c.userId) })),
     activeResponsibles,
     memberships: memberships.map((m) => ({ unitId: Number(m.unitId), userId: Number(m.userId) })),
+    executiveBoardMembers: boardMembers.map((m) => ({
+      userId: Number(m.userId),
+      seatTitle: m.seatTitle || 'Yürütme Kurulu Üyesi',
+      membershipType: m.membershipType === 'ex_officio' ? 'ex_officio' : 'appointed',
+    })),
+    boardChairpersonUserId: boardSettings?.chairpersonUserId ? Number(boardSettings.chairpersonUserId) : null,
   };
 }
 
@@ -760,6 +822,119 @@ export async function writeAuditLogAsync(
      VALUES (?, ?, ?, ?, ?, ?)`,
     [actor.id, actor.fullName, action, targetType, String(targetId), JSON.stringify(details)],
   );
+}
+
+/**
+ * Stage 2D & Stage 7 Deduplicated, Preference-Aware Notification Helper:
+ * - Honors user notification preferences (category toggles) and Europe/Istanbul quiet hours for non-urgent automated reminders.
+ * - Inserts a notification for `userId` only if no notification with the same `(user_id, dedupe_key)` already exists.
+ */
+export async function createDedupedNotificationAsync(params: {
+  userId: number;
+  category: string;
+  title: string;
+  message: string;
+  linkPath?: string;
+  dedupeKey?: string | null;
+  isAutomated?: boolean;
+  isUrgent?: boolean;
+  nowDate?: Date;
+  client?: DbClient;
+}): Promise<{ created: boolean; suppressedReason?: 'duplicate' | 'category_muted' | 'quiet_hours' }> {
+  const {
+    userId,
+    category,
+    title,
+    message,
+    linkPath = '/',
+    dedupeKey = null,
+    isAutomated = false,
+    isUrgent = false,
+    nowDate = new Date(),
+    client = dbClient,
+  } = params;
+  if (!userId || userId <= 0) return { created: false };
+
+  const profile = await client
+    .get<{ notification_prefs_json: string }>(
+      'SELECT notification_prefs_json FROM user_profiles WHERE user_id = ? LIMIT 1',
+      [userId],
+    )
+    .catch(() => undefined);
+
+  const prefs = parseNotificationPreferences(profile?.notification_prefs_json);
+  const decision = shouldDeliverNotification({
+    prefs,
+    category,
+    isAutomated,
+    isUrgent,
+    nowDate,
+  });
+  if (!decision.allow) {
+    return { created: false, suppressedReason: decision.suppressedReason };
+  }
+
+  if (dedupeKey) {
+    const existing = await client.get<{ id: number }>(
+      'SELECT id FROM notifications WHERE user_id = ? AND dedupe_key = ? LIMIT 1',
+      [userId, dedupeKey],
+    );
+    if (existing) return { created: false, suppressedReason: 'duplicate' };
+  }
+
+  await client.run(
+    `INSERT INTO notifications (user_id, category, title, message, link_path, dedupe_key)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [userId, category, title, message, linkPath, dedupeKey],
+  );
+  return { created: true };
+}
+
+/**
+ * Routes an operational notification directly to the target unit's active Coordinator and Unit Responsible
+ * (skipping the actor who initiated the event, and never escalating routine work to the Executive Board).
+ */
+export async function notifyUnitLeadersAsync(params: {
+  unitId: number;
+  excludeUserId?: number | null;
+  category: string;
+  title: string;
+  message: string;
+  linkPath: string;
+  dedupePrefix: string;
+}): Promise<number[]> {
+  const [coords, resps] = await Promise.all([
+    dbClient.query<{ userId: number }>(
+      `SELECT c.user_id AS userId FROM active_unit_coordinators c
+       JOIN users u ON u.id = c.user_id AND u.is_active = 1
+       WHERE c.unit_id = ?`,
+      [params.unitId],
+    ),
+    dbClient.query<{ userId: number }>(
+      `SELECT r.user_id AS userId FROM active_unit_responsibles r
+       JOIN users u ON u.id = r.user_id AND u.is_active = 1
+       WHERE r.unit_id = ?`,
+      [params.unitId],
+    ),
+  ]);
+
+  const recipientIds = Array.from(
+    new Set([...coords.map((r) => Number(r.userId)), ...resps.map((r) => Number(r.userId))]),
+  ).filter((uid) => uid > 0 && uid !== params.excludeUserId);
+
+  const notified: number[] = [];
+  for (const uid of recipientIds) {
+    const res = await createDedupedNotificationAsync({
+      userId: uid,
+      category: params.category,
+      title: params.title,
+      message: params.message,
+      linkPath: params.linkPath,
+      dedupeKey: `${params.dedupePrefix}:u${uid}`,
+    });
+    if (res.created) notified.push(uid);
+  }
+  return notified;
 }
 
 // Local SQLite dev/test immediate schema bootstrap (production MySQL awaits initDatabase() in server.ts)

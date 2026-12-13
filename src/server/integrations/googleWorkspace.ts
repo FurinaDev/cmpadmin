@@ -3,6 +3,7 @@ import { dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { decryptField, encryptField } from '../crypto/fieldEncryption.ts';
 import { safeJsonParse } from '../security.ts';
+import { getGoogleWorkspaceOAuthConfig, refreshGoogleAccessToken } from './googleOAuth.ts';
 
 export interface GoogleWorkspaceEnvStatus {
   oauthConfigured: boolean;
@@ -13,19 +14,14 @@ export interface GoogleWorkspaceEnvStatus {
 }
 
 export function getGoogleWorkspaceEnvStatus(): GoogleWorkspaceEnvStatus {
-  const clientId = (process.env.GOOGLE_WORKSPACE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '').trim();
-  const redirectUri = (
-    process.env.GOOGLE_WORKSPACE_REDIRECT_URI ||
-    process.env.APP_URL ||
-    'https://app.cagdasmuzik.com/api/google-workspace/callback'
-  ).trim();
+  const cfg = getGoogleWorkspaceOAuthConfig();
   const hostingerMailConfigured = Boolean(
     process.env.HOSTINGER_MAIL_API_TOKEN || (process.env.MAIL_IMAP_HOST && process.env.MAIL_SMTP_HOST),
   );
   return {
-    oauthConfigured: clientId.length > 0,
-    clientIdPresent: clientId.length > 0,
-    redirectUri,
+    oauthConfigured: cfg.configured,
+    clientIdPresent: cfg.clientId.length > 0,
+    redirectUri: cfg.redirectUri || 'https://app.cagdasmuzik.com/api/google-workspace/callback',
     supportedServices: ['calendar', 'meet', 'drive', 'docs', 'gmail'],
     hostingerMailConfigured,
   };
@@ -96,18 +92,47 @@ export async function logGoogleSync(params: {
   );
 }
 
-async function getValidAccessToken(userId: number): Promise<{ token: string; calendarId: string; driveFolderId: string } | null> {
+async function getValidAccessToken(
+  userId: number,
+): Promise<{ token: string; calendarId: string; driveFolderId: string; calendarSyncToken: string } | null> {
   const row = await dbClient.get<any>(
     `SELECT * FROM google_workspace_connections WHERE user_id = ? AND scope_type = 'user' AND is_connected = 1 ORDER BY id DESC LIMIT 1`,
     [userId],
   );
   if (!row || !row.encrypted_access_token) return null;
-  const accessToken = decryptField(row.encrypted_access_token);
+  let accessToken = decryptField(row.encrypted_access_token);
   if (!accessToken || accessToken.startsWith('[')) return null;
+
+  // Automatic token refresh if expired or within 2 minutes of expiry and refresh_token is stored
+  const expiresMs = row.token_expires_at ? Date.parse(String(row.token_expires_at).replace(' ', 'T') + 'Z') : NaN;
+  if (Number.isFinite(expiresMs) && expiresMs - Date.now() < 120_000 && row.encrypted_refresh_token) {
+    const refreshToken = decryptField(row.encrypted_refresh_token);
+    const cfg = getGoogleWorkspaceOAuthConfig();
+    if (refreshToken && !refreshToken.startsWith('[') && cfg.clientId && cfg.clientSecret) {
+      const refreshed = await refreshGoogleAccessToken({
+        refreshToken,
+        clientId: cfg.clientId,
+        clientSecret: cfg.clientSecret,
+      });
+      if (refreshed.ok && refreshed.accessToken) {
+        accessToken = refreshed.accessToken;
+        const newExpiresAt = new Date(Date.now() + (refreshed.expiresIn || 3600) * 1000)
+          .toISOString()
+          .slice(0, 19)
+          .replace('T', ' ');
+        await dbClient.run(
+          'UPDATE google_workspace_connections SET encrypted_access_token = ?, token_expires_at = ?, updated_at = ? WHERE id = ?',
+          [encryptField(accessToken), newExpiresAt, utcNowSql(), Number(row.id)],
+        );
+      }
+    }
+  }
+
   return {
     token: accessToken,
     calendarId: row.calendar_id || 'primary',
     driveFolderId: row.drive_folder_id || '',
+    calendarSyncToken: row.calendar_sync_token || '',
   };
 }
 
@@ -276,6 +301,249 @@ export async function createGoogleCalendarEventWithMeet(params: {
       message: msg,
     });
     return { ok: false, error: msg };
+  }
+}
+
+export async function deleteGoogleCalendarEvent(params: {
+  userId: number;
+  googleEventId: string;
+}): Promise<{ ok: boolean; unconfigured?: boolean; error?: string }> {
+  const creds = await getValidAccessToken(params.userId);
+  if (!creds) {
+    return { ok: false, unconfigured: true, error: 'Google Workspace bağlı değil.' };
+  }
+  try {
+    const calId = encodeURIComponent(creds.calendarId || 'primary');
+    const resp = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(params.googleEventId)}`,
+      { method: 'DELETE', headers: { Authorization: `Bearer ${creds.token}` } },
+    );
+    if (!resp.ok && resp.status !== 404 && resp.status !== 410) {
+      const msg = `Google Takvim silme hatası (HTTP ${resp.status})`;
+      await logGoogleSync({
+        userId: params.userId,
+        serviceName: 'calendar',
+        actionType: 'delete_event',
+        externalId: params.googleEventId,
+        status: 'failed',
+        message: msg,
+      });
+      return { ok: false, error: msg };
+    }
+    await logGoogleSync({
+      userId: params.userId,
+      serviceName: 'calendar',
+      actionType: 'delete_event',
+      externalId: params.googleEventId,
+      status: 'success',
+      message: 'Silinen etkinlik Google Takvim ile eşitlendi.',
+    });
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Google Takvim silme bağlantısı başarısız.' };
+  }
+}
+
+/**
+ * Stage 6B — Incremental Google Calendar Pull (bidirectional sync).
+ * Uses `calendar_sync_token` when present, matches existing records by `google_event_id` (zero duplicates),
+ * flags concurrent edits as `sync_status = 'conflict'` without silently overwriting local institutional records,
+ * and handles remote deletions (`status === 'cancelled'`).
+ */
+export async function pullGoogleCalendarEvents(userId: number): Promise<{
+  ok: boolean;
+  unconfigured?: boolean;
+  created: number;
+  updated: number;
+  deleted: number;
+  conflicts: number;
+  error?: string;
+}> {
+  const creds = await getValidAccessToken(userId);
+  if (!creds) {
+    await logGoogleSync({
+      userId,
+      serviceName: 'calendar',
+      actionType: 'pull_events',
+      status: 'unconfigured',
+      message: 'Google Workspace bağlantısı etkin olmadığı için içe aktarım (pull) atlandı.',
+    });
+    return {
+      ok: false,
+      unconfigured: true,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      conflicts: 0,
+      error: 'Google Workspace hesabınız bağlı değil. Önce Ayarlar > Entegrasyonlar ekranından bağlayın.',
+    };
+  }
+
+  const calId = encodeURIComponent(creds.calendarId || 'primary');
+  const buildUrl = (syncToken?: string) => {
+    const qs = new URLSearchParams({ maxResults: '50', showDeleted: 'true' });
+    if (syncToken) {
+      qs.set('syncToken', syncToken);
+    } else {
+      const lookback = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      qs.set('timeMin', lookback);
+      qs.set('singleEvents', 'true');
+    }
+    return `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?${qs.toString()}`;
+  };
+
+  try {
+    let resp = await fetch(buildUrl(creds.calendarSyncToken || undefined), {
+      headers: { Authorization: `Bearer ${creds.token}` },
+    });
+    // Sync token expired (HTTP 410 Gone) -> perform clean full sync window
+    if (resp.status === 410 && creds.calendarSyncToken) {
+      resp = await fetch(buildUrl(undefined), {
+        headers: { Authorization: `Bearer ${creds.token}` },
+      });
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = data?.error?.message || `Google Takvim okuma hatası (HTTP ${resp.status})`;
+      await logGoogleSync({
+        userId,
+        serviceName: 'calendar',
+        actionType: 'pull_events',
+        status: 'failed',
+        message: msg,
+      });
+      return { ok: false, created: 0, updated: 0, deleted: 0, conflicts: 0, error: msg };
+    }
+
+    const items: any[] = Array.isArray(data.items) ? data.items : [];
+    let created = 0;
+    let updated = 0;
+    let deleted = 0;
+    let conflicts = 0;
+    const nowSql = utcNowSql();
+
+    for (const remote of items) {
+      const googleEventId = String(remote.id || '').trim();
+      if (!googleEventId) continue;
+
+      const local = await dbClient.get<any>(
+        'SELECT * FROM calendar_events WHERE google_event_id = ? LIMIT 1',
+        [googleEventId],
+      );
+
+      if (remote.status === 'cancelled') {
+        if (local) {
+          await dbClient.run(
+            `UPDATE calendar_events
+             SET sync_status = 'deleted_remote', sync_conflict_note = 'Etkinlik Google Takvim tarafında iptal edildi.', last_synced_at = ?
+             WHERE id = ?`,
+            [nowSql, Number(local.id)],
+          );
+          deleted++;
+        }
+        continue;
+      }
+
+      const startAt = String(remote.start?.dateTime || remote.start?.date || '').trim();
+      const endAt = String(remote.end?.dateTime || remote.end?.date || '').trim() || null;
+      if (!startAt) continue;
+      const title = String(remote.summary || '(Başlıksız Google Etkinliği)').trim();
+      const description = String(remote.description || '').trim();
+      const location = String(remote.location || '').trim();
+      const etag = String(remote.etag || '').trim();
+      const remoteUpdated = String(remote.updated || '').trim();
+      const meetUrl =
+        remote.hangoutLink ||
+        remote.conferenceData?.entryPoints?.find((e: any) => e.entryPointType === 'video')?.uri ||
+        '';
+
+      if (local) {
+        const localChangedSinceSync =
+          local.last_synced_at &&
+          local.updated_at &&
+          String(local.updated_at) > String(local.last_synced_at);
+        const remoteEtagChanged = etag && local.google_etag && local.google_etag !== etag;
+
+        if (localChangedSinceSync && remoteEtagChanged) {
+          await dbClient.run(
+            `UPDATE calendar_events
+             SET sync_status = 'conflict',
+                 sync_conflict_note = ?,
+                 google_updated_at = ?
+             WHERE id = ?`,
+            [
+              `Çakışma tespit edildi: Yerel kayıt ve Google Takvim (${title}) eşzamanlı değiştirildi.`,
+              remoteUpdated,
+              Number(local.id),
+            ],
+          );
+          conflicts++;
+          continue;
+        }
+
+        await dbClient.run(
+          `UPDATE calendar_events
+           SET title = ?, description = ?, location = ?, start_at = ?, end_at = ?,
+               google_meet_url = COALESCE(NULLIF(?, ''), google_meet_url),
+               google_etag = ?, google_updated_at = ?, last_synced_at = ?, sync_status = 'synced',
+               sync_conflict_note = '', sync_retry_count = 0
+           WHERE id = ?`,
+          [title, description, location, startAt, endAt, meetUrl, etag, remoteUpdated, nowSql, Number(local.id)],
+        );
+        updated++;
+      } else {
+        await dbClient.run(
+          `INSERT INTO calendar_events
+           (title, description, event_type, scope, unit_id, start_at, end_at, all_day, location,
+            google_event_id, google_meet_url, google_etag, google_updated_at, last_synced_at, sync_status, creator_id)
+           VALUES (?, ?, 'meeting', 'personal', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', ?)`,
+          [
+            title,
+            description,
+            startAt,
+            endAt,
+            remote.start?.date && !remote.start?.dateTime ? 1 : 0,
+            location,
+            googleEventId,
+            meetUrl,
+            etag,
+            remoteUpdated,
+            nowSql,
+            userId,
+          ],
+        );
+        created++;
+      }
+    }
+
+    if (data.nextSyncToken) {
+      await dbClient.run(
+        `UPDATE google_workspace_connections
+         SET calendar_sync_token = ?, last_calendar_pull_at = ?, updated_at = ?
+         WHERE user_id = ? AND scope_type = 'user'`,
+        [String(data.nextSyncToken), nowSql, nowSql, userId],
+      );
+    }
+
+    await logGoogleSync({
+      userId,
+      serviceName: 'calendar',
+      actionType: 'pull_events',
+      status: 'success',
+      message: `Google Takvim içe aktarım tamamlandı (yeni: ${created}, güncellenen: ${updated}, iptal: ${deleted}, çakışma: ${conflicts}).`,
+    });
+
+    return { ok: true, created, updated, deleted, conflicts };
+  } catch (err: any) {
+    const msg = err?.message || 'Google Takvim içe aktarım bağlantısı başarısız.';
+    await logGoogleSync({
+      userId,
+      serviceName: 'calendar',
+      actionType: 'pull_events',
+      status: 'failed',
+      message: msg,
+    });
+    return { ok: false, created: 0, updated: 0, deleted: 0, conflicts: 0, error: msg };
   }
 }
 

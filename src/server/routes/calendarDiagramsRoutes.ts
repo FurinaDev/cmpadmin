@@ -1,12 +1,23 @@
 import type { Router } from 'express';
 import {
   canAccessCalendarEvent,
+  canAccessMeeting,
   canAccessTask,
   canAccessUnitWorkspace,
   canManageOrgDiagrams,
   hasUnitPermission,
+  isAdvisoryBoard,
   isExecutive,
 } from '../../domain/authorization.ts';
+import {
+  canCreateCalendarEntry,
+  dedupeCalendarItems,
+  getCoordinatedUnitIds,
+  getUserCalendarUnitIds,
+  matchesCalendarTypeFilter,
+  parseUnitIdList,
+  type CalendarTypeFilter,
+} from '../../domain/calendar.ts';
 import { dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { requireAuth, requireInternalUser, type AuthedRequest } from '../middleware/auth.ts';
@@ -22,26 +33,80 @@ const CATEGORY_COLORS: Record<string, string> = {
   production: '#0369A1',
   task: '#475569',
   executive: '#1A1C1C',
+  announcement: '#0284C7',
+  comms_publish: '#059669',
 };
+
+const VALID_TYPE_FILTERS = new Set<CalendarTypeFilter>([
+  'all',
+  'event',
+  'meeting',
+  'task',
+  'comms_announcement',
+  'rehearsal_call',
+]);
 
 export function createCalendarDiagramsRouter(): Router {
   const router = createAsyncRouter();
 
   // ==========================================================================
-  // 1. UNIFIED MULTI-VIEW INTERACTIVE CALENDAR (Drag-and-Drop + Conflict Check)
+  // 1. UNIFIED MULTI-VIEW INTERACTIVE CALENDAR (Stage 2C: Ortak, Kişisel, Birim)
   // ==========================================================================
   router.get('/calendar/v2/events', requireAuth, requireInternalUser, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
-    const viewMode = String(req.query.viewMode || 'master');
-    const unitIdFilter = req.query.unitId ? Number(req.query.unitId) : null;
+    const rawViewMode = String(req.query.viewMode || 'master');
+    const viewMode = rawViewMode === 'organization' ? 'master' : rawViewMode;
+    const rawTypeFilter = String(req.query.typeFilter || 'all') as CalendarTypeFilter;
+    const typeFilter: CalendarTypeFilter = VALID_TYPE_FILTERS.has(rawTypeFilter) ? rawTypeFilter : 'all';
+    const unitScope = String(req.query.unitScope || '');
     const includeTasks = req.query.includeTasks !== '0';
 
-    if (unitIdFilter && !canAccessUnitWorkspace(authz, unitIdFilter)) {
-      return res.status(403).json({ error: 'Bu koordinatörlüğün takvimine erişim yetkiniz bulunmamaktadır.' });
+    const myUnitIds = getUserCalendarUnitIds(authz);
+    const coordinatedUnitIds = getCoordinatedUnitIds(authz);
+    const isAdv = isAdvisoryBoard(authz.actor);
+
+    // Resolve single or multi-unit filter list (supports multi-unit coordinators merging calendars)
+    let requestedUnitIds = parseUnitIdList(req.query.unitId, req.query.unitIds);
+    if (viewMode === 'unit' && unitScope === 'my_units' && requestedUnitIds.length === 0) {
+      requestedUnitIds = coordinatedUnitIds.length > 0 ? coordinatedUnitIds : myUnitIds;
     }
 
+    for (const uid of requestedUnitIds) {
+      if (!canAccessUnitWorkspace(authz, uid)) {
+        return res.status(403).json({ error: 'Bu koordinatörlüğün takvimine erişim yetkiniz bulunmamaktadır.' });
+      }
+    }
+    const unitFilterSet = requestedUnitIds.length > 0 ? new Set<number>(requestedUnitIds) : null;
+    const myUnitSet = new Set<number>(myUnitIds);
+
+    const unitsMetaRows = await dbClient.query<{ id: number; slug: string; name: string }>(
+      'SELECT id, slug, name FROM units WHERE is_active = 1 ORDER BY sort_order ASC, id ASC',
+    );
+    const unitSlugById = new Map<number, string>();
+    const accessibleUnits: { id: number; slug: string; name: string; isCoordinated: boolean }[] = [];
+    for (const u of unitsMetaRows) {
+      const uid = Number(u.id);
+      unitSlugById.set(uid, u.slug);
+      if (canAccessUnitWorkspace(authz, uid)) {
+        accessibleUnits.push({
+          id: uid,
+          slug: u.slug,
+          name: u.name,
+          isCoordinated: coordinatedUnitIds.includes(uid),
+        });
+      }
+    }
+
+    const commsUnit = unitsMetaRows.find((u) => u.slug === 'kurumsal-iletisim');
+    const commsUnitId = commsUnit ? Number(commsUnit.id) : null;
+
+    const items: any[] = [];
+
+    // ------------------------------------------------------------------------
+    // SOURCE 1: calendar_events (Organization, Unit, Project, Personal, Exec)
+    // ------------------------------------------------------------------------
     const calRows = await dbClient.query<any>(
-      `SELECT c.id, c.title, c.description, c.scope, c.unit_id, u.name AS unit_name,
+      `SELECT c.id, c.title, c.description, c.scope, c.unit_id, u.name AS unit_name, u.slug AS unit_slug,
               c.start_at, c.end_at, c.location, c.event_type, c.category, c.color_hex,
               c.shared_to_master, c.project_id, c.event_id, c.production_id, c.visibility_note,
               c.version, c.creator_id, cu.full_name AS creator_name
@@ -51,41 +116,65 @@ export function createCalendarDiagramsRouter(): Router {
        ORDER BY c.start_at ASC`,
     );
 
-    const items: any[] = [];
-
     for (const ev of calRows) {
-      const allowed = canAccessCalendarEvent(authz, {
+      const evUnitId = ev.unit_id ? Number(ev.unit_id) : null;
+      const hasDirectAccess = canAccessCalendarEvent(authz, {
         scope: ev.scope,
-        unitId: ev.unit_id ? Number(ev.unit_id) : null,
+        unitId: evUnitId,
         creatorId: Number(ev.creator_id),
       });
-      if (!allowed) continue;
 
-      if (unitIdFilter && Number(ev.unit_id) !== unitIdFilter) continue;
-      if (viewMode === 'master' && ev.scope === 'unit' && !ev.shared_to_master && !unitIdFilter) {
-        // Unit events show in master if shared_to_master = 1 OR if executive requested all
-        if (!isExecutive(authz.actor)) continue;
-      }
-      if (viewMode === 'project' && !ev.project_id && ev.scope !== 'project') continue;
-      if (viewMode === 'event' && !ev.event_id && ev.event_type !== 'concert' && ev.category !== 'concert') continue;
-      if (viewMode === 'production' && !ev.production_id && ev.category !== 'production') continue;
-      if (viewMode === 'ensemble' && ev.scope !== 'ensemble' && ev.category !== 'rehearsal') continue;
-      if (viewMode === 'rehearsal' && ev.event_type !== 'rehearsal' && ev.category !== 'rehearsal') continue;
-      if (viewMode === 'meeting' && ev.event_type !== 'meeting' && ev.category !== 'meeting') continue;
-      if (viewMode === 'open_call' && ev.category !== 'open_call') continue;
+      // Shared unit events on Ortak CMP Takvimi: allow basic view for all internal members without leaking private notes
+      const isSharedMasterView =
+        viewMode === 'master' && !unitFilterSet && ev.scope === 'unit' && Boolean(ev.shared_to_master) && !isAdv;
+
+      if (!hasDirectAccess && !isSharedMasterView) continue;
+
+      if (unitFilterSet) {
+        if (!evUnitId || !unitFilterSet.has(evUnitId)) continue;
+      } else if (viewMode === 'unit') {
+        if (ev.scope !== 'unit' && !evUnitId) continue;
+        if (!isExecutive(authz.actor) && evUnitId && !myUnitSet.has(evUnitId)) continue;
+      } else if (viewMode === 'personal') {
+        const isPersonalRelevant =
+          ev.scope === 'organization' ||
+          (ev.scope === 'personal' && Number(ev.creator_id) === req.user!.id) ||
+          (evUnitId !== null && myUnitSet.has(evUnitId)) ||
+          (ev.scope === 'executive' && isExecutive(authz.actor));
+        if (!isPersonalRelevant) continue;
+      } else if (viewMode === 'master') {
+        if (ev.scope === 'personal' && Number(ev.creator_id) !== req.user!.id) continue;
+        if (ev.scope === 'unit' && !ev.shared_to_master && !isExecutive(authz.actor)) continue;
+      } else if (viewMode === 'project' && !ev.project_id && ev.scope !== 'project') continue;
+      else if (viewMode === 'event' && !ev.event_id && ev.event_type !== 'concert' && ev.category !== 'concert') continue;
+      else if (viewMode === 'production' && !ev.production_id && ev.category !== 'production') continue;
+      else if (viewMode === 'ensemble' && ev.scope !== 'ensemble' && ev.category !== 'rehearsal') continue;
+      else if (viewMode === 'rehearsal' && ev.event_type !== 'rehearsal' && ev.category !== 'rehearsal') continue;
+      else if (viewMode === 'meeting' && ev.event_type !== 'meeting' && ev.category !== 'meeting') continue;
+      else if (viewMode === 'open_call' && ev.category !== 'open_call') continue;
+
+      const redactPrivateDetails = !hasDirectAccess;
+      const detailPath = ev.event_id
+        ? '/events'
+        : ev.project_id
+          ? '/projects'
+          : evUnitId && ev.unit_slug && hasDirectAccess
+            ? `/units/${ev.unit_slug}/calendar`
+            : '/calendar';
 
       items.push({
         id: `cal-${ev.id}`,
         numericId: Number(ev.id),
         sourceType: 'calendar_event',
         editable:
-          isExecutive(authz.actor) ||
-          Number(ev.creator_id) === req.user!.id ||
-          (ev.unit_id ? hasUnitPermission(authz, Number(ev.unit_id), 'create_calendar') : false),
+          !isAdv &&
+          (isExecutive(authz.actor) ||
+            Number(ev.creator_id) === req.user!.id ||
+            (evUnitId ? hasUnitPermission(authz, evUnitId, 'create_calendar') : false)),
         title: ev.title,
-        description: ev.description || '',
+        description: redactPrivateDetails ? '' : ev.description || '',
         scope: ev.scope,
-        unitId: ev.unit_id ? Number(ev.unit_id) : null,
+        unitId: evUnitId,
         unitName: ev.unit_name || null,
         startAt: ev.start_at,
         endAt: ev.end_at || ev.start_at,
@@ -96,14 +185,18 @@ export function createCalendarDiagramsRouter(): Router {
         projectId: ev.project_id ? Number(ev.project_id) : null,
         eventId: ev.event_id ? Number(ev.event_id) : null,
         productionId: ev.production_id ? Number(ev.production_id) : null,
-        visibilityNote: ev.visibility_note || '',
+        visibilityNote: redactPrivateDetails ? '' : ev.visibility_note || '',
         version: Number(ev.version || 1),
-        creatorName: ev.creator_name,
+        creatorName: redactPrivateDetails ? undefined : ev.creator_name,
+        detailPath,
+        detailLabel: ev.event_id ? 'Etkinlik Detayı' : ev.project_id ? 'Proje Detayı' : null,
       });
     }
 
-    // Aggregate institutional Events
-    if (['master', 'event', 'unit'].includes(viewMode)) {
+    // ------------------------------------------------------------------------
+    // SOURCE 2: Institutional Events (events table — single source of truth)
+    // ------------------------------------------------------------------------
+    if (['master', 'personal', 'event', 'unit', 'project'].includes(viewMode)) {
       const eventRows = await dbClient.query<any>(
         `SELECT e.id, e.title, e.event_type, e.status, e.unit_id, u.name AS unit_name, e.event_date, e.venue
          FROM events e
@@ -111,32 +204,104 @@ export function createCalendarDiagramsRouter(): Router {
          WHERE e.status != 'cancelled'`,
       );
       for (const e of eventRows) {
-        if (unitIdFilter && Number(e.unit_id) !== unitIdFilter) continue;
-        if (e.unit_id && !canAccessUnitWorkspace(authz, Number(e.unit_id)) && !isExecutive(authz.actor) && viewMode === 'unit') {
-          continue;
+        const evUnitId = e.unit_id ? Number(e.unit_id) : null;
+        if (unitFilterSet) {
+          if (!evUnitId || !unitFilterSet.has(evUnitId)) continue;
+        } else if (viewMode === 'unit' && !isExecutive(authz.actor)) {
+          if (!evUnitId || !myUnitSet.has(evUnitId)) continue;
         }
+
         items.push({
           id: `event-${e.id}`,
           numericId: Number(e.id),
           sourceType: 'event',
           editable: false,
           title: `[Etkinlik] ${e.title}`,
-          description: `Durum: ${e.status}`,
-          scope: e.unit_id ? 'unit' : 'organization',
-          unitId: e.unit_id ? Number(e.unit_id) : null,
-          unitName: e.unit_name || null,
-          startAt: e.event_date.includes('T') ? e.event_date : `${e.event_date}T19:00:00`,
-          endAt: e.event_date.includes('T') ? e.event_date : `${e.event_date}T21:00:00`,
+          description: isAdv ? 'Kurumsal etkinlik programı' : `Durum: ${e.status}`,
+          scope: evUnitId ? 'unit' : 'organization',
+          unitId: evUnitId,
+          unitName: e.unit_name || 'Etkinlik Yönetimi',
+          startAt: String(e.event_date).includes('T') ? e.event_date : `${e.event_date}T19:00:00`,
+          endAt: String(e.event_date).includes('T') ? e.event_date : `${e.event_date}T21:00:00`,
           location: e.venue || '',
           category: 'concert',
-          colorHex: '#0F766E',
+          colorHex: CATEGORY_COLORS.concert,
           sharedToMaster: true,
+          eventId: Number(e.id),
+          detailPath: isAdv ? null : '/events',
+          detailLabel: isAdv ? null : 'Etkinlik Ekranına Git',
         });
       }
     }
 
-    // Aggregate Ensemble Rehearsals (only for authorized ensemble/artistic/exec members)
-    if (['master', 'ensemble', 'rehearsal', 'production'].includes(viewMode) && !unitIdFilter) {
+    // ------------------------------------------------------------------------
+    // SOURCE 3: Board & Unit Meetings (strictly filtered via canAccessMeeting)
+    // ------------------------------------------------------------------------
+    if (['master', 'personal', 'unit', 'meeting'].includes(viewMode)) {
+      const mtgRows = await dbClient.query<any>(
+        `SELECT m.id, m.meeting_type, m.unit_id, u.name AS unit_name, u.slug AS unit_slug,
+                m.title, m.scheduled_at, m.location, m.status, m.created_by
+         FROM board_meetings m
+         LEFT JOIN units u ON u.id = m.unit_id
+         WHERE m.scheduled_at IS NOT NULL AND TRIM(m.scheduled_at) <> '' AND m.status != 'cancelled'
+         ORDER BY m.scheduled_at ASC`,
+      );
+      for (const m of mtgRows) {
+        const mUnitId = m.unit_id ? Number(m.unit_id) : null;
+        const allowed = canAccessMeeting(authz, {
+          meetingType: m.meeting_type,
+          unitId: mUnitId,
+          createdBy: Number(m.created_by),
+        });
+        if (!allowed) continue;
+
+        if (unitFilterSet) {
+          if (!mUnitId || !unitFilterSet.has(mUnitId)) continue;
+        } else if (viewMode === 'unit') {
+          if (m.meeting_type !== 'unit' || !mUnitId) continue;
+          if (!isExecutive(authz.actor) && !myUnitSet.has(mUnitId)) continue;
+        }
+
+        const meetingLabel =
+          m.meeting_type === 'executive_board'
+            ? 'Yürütme Kurulu Toplantısı'
+            : m.meeting_type === 'advisory'
+              ? 'Danışma Kurulu Toplantısı'
+              : 'Birim Toplantısı';
+
+        const detailPath =
+          m.meeting_type === 'executive_board'
+            ? '/secretariat'
+            : mUnitId && m.unit_slug
+              ? `/units/${m.unit_slug}/meetings`
+              : '/secretariat';
+
+        items.push({
+          id: `meeting-${m.id}`,
+          numericId: Number(m.id),
+          sourceType: 'meeting',
+          editable: false,
+          title: `[Toplantı] ${m.title}`,
+          description: `${meetingLabel} · Durum: ${m.status}`,
+          scope: m.meeting_type === 'unit' ? 'unit' : m.meeting_type === 'executive_board' ? 'executive' : 'organization',
+          unitId: mUnitId,
+          unitName: m.unit_name || (m.meeting_type === 'executive_board' ? 'Yürütme Kurulu' : 'Kurumsal'),
+          startAt: String(m.scheduled_at).includes('T') ? m.scheduled_at : `${m.scheduled_at}T18:00:00`,
+          endAt: String(m.scheduled_at).includes('T') ? m.scheduled_at : `${m.scheduled_at}T19:00:00`,
+          location: m.location || '',
+          category: m.meeting_type === 'executive_board' ? 'executive' : 'meeting',
+          colorHex: m.meeting_type === 'executive_board' ? CATEGORY_COLORS.executive : CATEGORY_COLORS.meeting,
+          sharedToMaster: m.meeting_type !== 'unit',
+          detailPath: isAdv ? null : detailPath,
+          detailLabel: isAdv ? null : 'Toplantı Ekranına Git',
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // SOURCE 4: Ensemble Rehearsals (only authorized ensemble/artistic/exec)
+    // ------------------------------------------------------------------------
+    if (['master', 'personal', 'ensemble', 'rehearsal', 'production'].includes(viewMode) && !unitFilterSet) {
       const rehRows = await dbClient.query<any>(
         `SELECT r.id, r.production_id, r.title, r.scheduled_at, r.location, p.title AS prod_title
          FROM ensemble_rehearsals r
@@ -162,14 +327,18 @@ export function createCalendarDiagramsRouter(): Router {
           endAt: r.scheduled_at,
           location: r.location || '',
           category: 'rehearsal',
-          colorHex: '#2563EB',
+          colorHex: CATEGORY_COLORS.rehearsal,
           sharedToMaster: true,
+          detailPath: '/ensemble',
+          detailLabel: 'Ensemble Ekranına Git',
         });
       }
     }
 
-    // Aggregate Open Calls Deadlines
-    if (['master', 'open_call'].includes(viewMode)) {
+    // ------------------------------------------------------------------------
+    // SOURCE 5: Open Calls Deadlines
+    // ------------------------------------------------------------------------
+    if (['master', 'personal', 'open_call', 'unit'].includes(viewMode)) {
       const callRows = await dbClient.query<any>(
         `SELECT c.id, c.title, c.deadline, c.unit_id, u.name AS unit_name, c.status
          FROM artistic_open_calls c
@@ -177,7 +346,12 @@ export function createCalendarDiagramsRouter(): Router {
          WHERE c.deadline != ''`,
       );
       for (const c of callRows) {
-        if (unitIdFilter && Number(c.unit_id) !== unitIdFilter) continue;
+        const cUnitId = c.unit_id ? Number(c.unit_id) : null;
+        if (unitFilterSet) {
+          if (!cUnitId || !unitFilterSet.has(cUnitId)) continue;
+        } else if (viewMode === 'unit' && !isExecutive(authz.actor)) {
+          if (!cUnitId || !myUnitSet.has(cUnitId)) continue;
+        }
         items.push({
           id: `call-${c.id}`,
           numericId: Number(c.id),
@@ -186,36 +360,55 @@ export function createCalendarDiagramsRouter(): Router {
           title: `[Açık Çağrı Son Tarih] ${c.title}`,
           description: `Durum: ${c.status}`,
           scope: 'organization',
-          unitId: c.unit_id ? Number(c.unit_id) : null,
-          unitName: c.unit_name || null,
-          startAt: c.deadline.includes('T') ? c.deadline : `${c.deadline}T17:00:00`,
-          endAt: c.deadline.includes('T') ? c.deadline : `${c.deadline}T18:00:00`,
+          unitId: cUnitId,
+          unitName: c.unit_name || 'Sanat Koordinatörlüğü',
+          startAt: String(c.deadline).includes('T') ? c.deadline : `${c.deadline}T17:00:00`,
+          endAt: String(c.deadline).includes('T') ? c.deadline : `${c.deadline}T18:00:00`,
           location: 'ÇMP Portal',
           category: 'open_call',
-          colorHex: '#7C3AED',
+          colorHex: CATEGORY_COLORS.open_call,
           sharedToMaster: true,
+          detailPath: isAdv ? null : '/open-calls',
+          detailLabel: isAdv ? null : 'Açık Çağrılara Git',
         });
       }
     }
 
-    // Aggregate Task Deadlines
-    if (includeTasks && ['master', 'unit', 'tasks'].includes(viewMode)) {
+    // ------------------------------------------------------------------------
+    // SOURCE 6: Task Deadlines (strictly RBAC-filtered, personal vs unit scope)
+    // ------------------------------------------------------------------------
+    if (includeTasks && !isAdv && ['master', 'personal', 'unit', 'tasks'].includes(viewMode)) {
       const taskRows = await dbClient.query<any>(
         `SELECT t.id, t.code, t.title, t.status, t.priority, t.unit_id, u.name AS unit_name,
-                t.creator_id, t.assignee_id, t.due_date, t.is_cross_unit
+                t.project_id, t.creator_id, t.assignee_id, t.due_date, t.is_cross_unit
          FROM tasks t
          LEFT JOIN units u ON u.id = t.unit_id
          WHERE t.due_date IS NOT NULL AND t.due_date != '' AND t.status NOT IN ('completed', 'cancelled')`,
       );
       for (const t of taskRows) {
-        if (unitIdFilter && Number(t.unit_id) !== unitIdFilter) continue;
+        const tUnitId = t.unit_id ? Number(t.unit_id) : null;
+        const creatorId = Number(t.creator_id);
+        const assigneeId = t.assignee_id ? Number(t.assignee_id) : null;
+
+        if (unitFilterSet) {
+          if (!tUnitId || !unitFilterSet.has(tUnitId)) continue;
+        } else if (viewMode === 'personal') {
+          if (assigneeId !== req.user!.id && creatorId !== req.user!.id) continue;
+        } else if (viewMode === 'master' && !isExecutive(authz.actor)) {
+          // On Ortak CMP Takvimi, non-executives see only tasks relevant to themselves (assigned or created)
+          if (assigneeId !== req.user!.id && creatorId !== req.user!.id) continue;
+        } else if (viewMode === 'unit' && !isExecutive(authz.actor)) {
+          if (!tUnitId || !myUnitSet.has(tUnitId)) continue;
+        }
+
         const ok = canAccessTask(authz, {
-          unitId: t.unit_id ? Number(t.unit_id) : null,
-          creatorId: Number(t.creator_id),
-          assigneeId: t.assignee_id ? Number(t.assignee_id) : null,
+          unitId: tUnitId,
+          creatorId,
+          assigneeId,
           isCrossUnit: Boolean(t.is_cross_unit),
         });
         if (!ok) continue;
+
         items.push({
           id: `task-${t.id}`,
           numericId: Number(t.id),
@@ -223,21 +416,127 @@ export function createCalendarDiagramsRouter(): Router {
           editable: true,
           title: `[${t.code}] ${t.title}`,
           description: `Öncelik: ${t.priority} · Durum: ${t.status}`,
-          scope: t.unit_id ? 'unit' : 'organization',
-          unitId: t.unit_id ? Number(t.unit_id) : null,
+          scope: tUnitId ? 'unit' : 'organization',
+          unitId: tUnitId,
           unitName: t.unit_name || null,
+          projectId: t.project_id ? Number(t.project_id) : null,
           startAt: `${String(t.due_date).slice(0, 10)}T12:00:00`,
           endAt: `${String(t.due_date).slice(0, 10)}T13:00:00`,
           location: t.unit_name || 'Görev Termini',
           category: 'task',
-          colorHex: '#475569',
+          colorHex: CATEGORY_COLORS.task,
           sharedToMaster: true,
+          detailPath: '/tasks',
+          detailLabel: 'Görev Panosuna Git',
         });
       }
     }
 
-    items.sort((a, b) => String(a.startAt).localeCompare(String(b.startAt)));
-    return res.json({ items });
+    // ------------------------------------------------------------------------
+    // SOURCE 7: Shared Organization Announcements (Ortak CMP Takvimi & Personal)
+    // ------------------------------------------------------------------------
+    if (['master', 'personal'].includes(viewMode) && !unitFilterSet) {
+      const annRows = await dbClient.query<any>(
+        `SELECT id, title, body, published_at, is_pinned
+         FROM announcements
+         WHERE audience_type = 'organization'
+         ORDER BY published_at DESC
+         LIMIT 15`,
+      );
+      for (const a of annRows) {
+        const pubDate = String(a.published_at || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(pubDate)) continue;
+        items.push({
+          id: `announcement-${a.id}`,
+          numericId: Number(a.id),
+          sourceType: 'announcement',
+          editable: false,
+          title: `[Duyuru] ${a.title}`,
+          description: String(a.body || '').slice(0, 220),
+          scope: 'organization',
+          unitId: null,
+          unitName: 'Kurumsal Duyuru',
+          startAt: `${pubDate}T10:00:00`,
+          endAt: `${pubDate}T10:30:00`,
+          location: 'Resmi Duyurular',
+          category: 'announcement',
+          colorHex: CATEGORY_COLORS.announcement,
+          sharedToMaster: true,
+          detailPath: '/announcements',
+          detailLabel: 'Duyurulara Git',
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // SOURCE 8: Scheduled Corporate Comms Content Publish Dates (Comms/Exec/Linked)
+    // ------------------------------------------------------------------------
+    if (
+      commsUnitId !== null &&
+      !isAdv &&
+      canAccessUnitWorkspace(authz, commsUnitId) &&
+      ['master', 'personal', 'unit'].includes(viewMode)
+    ) {
+      const includeComms = !unitFilterSet || unitFilterSet.has(commsUnitId);
+      if (includeComms) {
+        const commsRows = await dbClient.query<any>(
+          `SELECT c.id, c.title, c.channel, c.stage, c.scheduled_for, c.campaign_name,
+                  c.owner_id, u.full_name AS owner_name
+           FROM comm_content_items c
+           LEFT JOIN users u ON u.id = c.owner_id
+           WHERE c.scheduled_for IS NOT NULL AND TRIM(c.scheduled_for) <> ''`,
+        );
+        for (const c of commsRows) {
+          if (viewMode === 'personal' && Number(c.owner_id) !== req.user!.id) continue;
+          const sched = String(c.scheduled_for).trim();
+          const startAt = sched.includes('T') ? sched : `${sched.slice(0, 10)}T11:00:00`;
+          items.push({
+            id: `comms-${c.id}`,
+            numericId: Number(c.id),
+            sourceType: 'comms_content',
+            editable: false,
+            title: `[Yayın · ${c.channel}] ${c.title}`,
+            description: `Aşama: ${c.stage}${c.owner_name ? ` · Sorumlu: ${c.owner_name}` : ''}${c.campaign_name ? ` · Kampanya: ${c.campaign_name}` : ''}`,
+            scope: 'unit',
+            unitId: commsUnitId,
+            unitName: 'Kurumsal İletişim Koordinatörlüğü',
+            startAt,
+            endAt: startAt,
+            location: c.channel || 'Sosyal Medya',
+            category: 'comms_publish',
+            colorHex: CATEGORY_COLORS.comms_publish,
+            sharedToMaster: false,
+            detailPath: '/units/kurumsal-iletisim/content_studio',
+            detailLabel: 'İçerik Stüdyosuna Git',
+          });
+        }
+      }
+    }
+
+    const deduped = dedupeCalendarItems(items).filter((item) => matchesCalendarTypeFilter(item, typeFilter));
+    deduped.sort((a, b) => String(a.startAt).localeCompare(String(b.startAt)));
+
+    const canCreateAny =
+      !isAdv &&
+      (isExecutive(authz.actor) ||
+        coordinatedUnitIds.length > 0 ||
+        accessibleUnits.some((u) => hasUnitPermission(authz, u.id, 'create_calendar')) ||
+        viewMode === 'personal');
+
+    return res.json({
+      items: deduped,
+      meta: {
+        viewMode,
+        typeFilter,
+        canCreate: canCreateAny,
+        isAdvisory: isAdv,
+        accessibleUnits,
+        myUnitIds,
+        coordinatedUnitIds,
+        isMultiUnitCoordinator: coordinatedUnitIds.length > 1,
+        unitSlugById: Object.fromEntries(unitSlugById.entries()),
+      },
+    });
   });
 
   router.post('/calendar/v2/events', requireAuth, requireInternalUser, async (req: AuthedRequest, res) => {
@@ -264,11 +563,10 @@ export function createCalendarDiagramsRouter(): Router {
     const validScopes = new Set(['organization', 'unit', 'project', 'ensemble', 'personal', 'executive']);
     const normalizedScope = validScopes.has(String(scope)) ? String(scope) : 'organization';
     const numericUnitId = unitId ? Number(unitId) : null;
-    if (normalizedScope === 'executive' && !isExecutive(req.authz!.actor)) {
-      return res.status(403).json({ error: 'Yürütme Kurulu takvimine kayıt ekleme yetkiniz yok.' });
-    }
-    if (normalizedScope === 'unit' && numericUnitId && !hasUnitPermission(req.authz!, numericUnitId, 'create_calendar')) {
-      return res.status(403).json({ error: 'Bu birimin takvimine kayıt ekleme yetkiniz bulunmamaktadır.' });
+
+    const createPerm = canCreateCalendarEntry(req.authz!, normalizedScope, numericUnitId);
+    if (!createPerm.allowed) {
+      return res.status(403).json({ error: createPerm.reason || 'Takvim kaydı oluşturma yetkiniz yok.' });
     }
 
     const finalColor = colorHex || CATEGORY_COLORS[category] || '#004AC6';
@@ -298,7 +596,7 @@ export function createCalendarDiagramsRouter(): Router {
 
     await writeAuditLogAsync(req.user!, 'calendar.event.created', 'calendar_event', r.lastInsertRowid, {
       title,
-      scope,
+      scope: normalizedScope,
       startAt,
       sharedToMaster: Boolean(sharedToMaster),
     });

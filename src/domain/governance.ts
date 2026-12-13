@@ -34,7 +34,8 @@ export function canAppointCoordinator(actor: GovernanceActor): ValidationResult 
 /**
  * Enforces:
  * - Maximum one active coordinator per unit (handled via replace-or-reject policy).
- * - A user CANNOT be active coordinator of two different units simultaneously.
+ * - Per CMP OS Stage 1A organizational model, a user MAY be active coordinator
+ *   of one or more units simultaneously.
  */
 export function validateCoordinatorAppointment(
   snapshot: GovernanceSnapshot,
@@ -42,16 +43,6 @@ export function validateCoordinatorAppointment(
   candidateUserId: number,
   allowReplaceExistingForUnit = true,
 ): ValidationResult {
-  const existingForUser = snapshot.activeCoordinators.find(
-    (c) => c.userId === candidateUserId && c.unitId !== targetUnitId,
-  );
-  if (existingForUser) {
-    return {
-      allowed: false,
-      reason: 'Bir kişi aynı anda birden fazla koordinatörlüğün aktif birim koordinatörü olamaz.',
-    };
-  }
-
   const existingForUnit = snapshot.activeCoordinators.find(
     (c) => c.unitId === targetUnitId && c.userId !== candidateUserId,
   );
@@ -342,4 +333,117 @@ export function canAccessExecutiveBoard(actor: GovernanceActor): boolean {
     actor.globalRole === 'general_artistic_director' ||
     actor.globalRole === 'secretary_general'
   );
+}
+
+/**
+ * Determines whether a user is a member of the Executive Board:
+ * - Natural members: General Artistic Director, Secretary General, and any active Unit Coordinator
+ * - Independent members: Explicitly appointed non-coordinator members in `executive_board_members`
+ * Advisory Board members and external collaborators are never Executive Board members.
+ */
+export function isExecutiveBoardMember(
+  actor: GovernanceActor,
+  snapshot: GovernanceSnapshot,
+): boolean {
+  if (actor.globalRole === 'advisory_board' || actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (
+    actor.globalRole === 'general_artistic_director' ||
+    actor.globalRole === 'secretary_general'
+  ) {
+    return true;
+  }
+  if (snapshot.activeCoordinators.some((c) => c.userId === actor.id)) {
+    return true;
+  }
+  return Boolean(snapshot.executiveBoardMembers?.some((m) => m.userId === actor.id));
+}
+
+/**
+ * Resolves the active Executive Board Chairperson:
+ * - If an explicit chairperson is assigned in `executive_board_settings`, returns that userId.
+ * - Otherwise defaults to the active Secretary General for backwards compatibility.
+ */
+export function resolveBoardChairpersonUserId(
+  snapshot: GovernanceSnapshot,
+  fallbackSecretaryGeneralUserId: number | null,
+): { userId: number | null; source: 'assigned' | 'secretary_general_default' } {
+  if (snapshot.boardChairpersonUserId && Number.isInteger(snapshot.boardChairpersonUserId)) {
+    return { userId: snapshot.boardChairpersonUserId, source: 'assigned' };
+  }
+  return { userId: fallbackSecretaryGeneralUserId, source: 'secretary_general_default' };
+}
+
+/**
+ * Executive Board roster & chairperson management gate (Stage 1A).
+ * Currently restricted to existing executive offices (GAD / Secretary General);
+ * final institutional delegation rules remain configurable for later governance decision.
+ */
+export function canManageExecutiveBoardRoster(actor: GovernanceActor): ValidationResult {
+  if (
+    actor.globalRole === 'general_artistic_director' ||
+    actor.globalRole === 'secretary_general'
+  ) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: 'Yürütme Kurulu üyeliği ve başkanlık düzenlemeleri yalnızca yetkili üst yönetim makamlarınca yapılabilir.',
+  };
+}
+
+/**
+ * Validates whether a user can be appointed as an independent (non-coordinator) Executive Board member.
+ * Prevents advisory board / external collaborator role contamination and inactive accounts.
+ */
+export function validateExecutiveBoardMemberCandidate(
+  target: { id: number; globalRole: GlobalRole; isActive: boolean },
+  snapshot: GovernanceSnapshot,
+): ValidationResult {
+  if (!target.isActive) {
+    return { allowed: false, reason: 'Yalnızca aktif kullanıcı hesapları Yürütme Kurulu üyesi olarak atanabilir.' };
+  }
+  if (target.globalRole === 'advisory_board') {
+    return {
+      allowed: false,
+      reason: 'Bağımsız Danışma Kurulu üyeleri operasyonel Yürütme Kurulu üyesi olarak atanamaz.',
+    };
+  }
+  if (target.globalRole === 'external_collaborator') {
+    return {
+      allowed: false,
+      reason: 'Dış sanatçı/iş birlikçi hesapları Yürütme Kurulu üyesi olarak atanamaz.',
+    };
+  }
+  if (snapshot.executiveBoardMembers?.some((m) => m.userId === target.id)) {
+    return {
+      allowed: false,
+      reason: 'Bu kullanıcı zaten atanmış Yürütme Kurulu üyesi olarak kayıtlı.',
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Validates whether a user may be assigned as Executive Board Chairperson.
+ * Passing `null` resets chairperson to the default Secretary General role.
+ */
+export function validateBoardChairpersonAssignment(
+  target: { id: number; globalRole: GlobalRole; isActive: boolean } | null,
+  snapshot: GovernanceSnapshot,
+): ValidationResult {
+  if (target === null) {
+    return { allowed: true };
+  }
+  if (!target.isActive) {
+    return { allowed: false, reason: 'Yalnızca aktif bir Yürütme Kurulu üyesi kurul başkanı olarak atanabilir.' };
+  }
+  if (!isExecutiveBoardMember({ id: target.id, globalRole: target.globalRole }, snapshot)) {
+    return {
+      allowed: false,
+      reason: 'Kurul başkanı olarak atanacak kişi aktif bir Yürütme Kurulu üyesi olmalıdır.',
+    };
+  }
+  return { allowed: true };
 }

@@ -106,7 +106,8 @@ export function TasksWorkspace({
   const [formAssigneeId, setFormAssigneeId] = useState<string>(String(currentUser.id));
   const [formPriority, setFormPriority] = useState<TaskPriority>('normal');
   const [formStatus, setFormStatus] = useState<TaskStatus>('planned');
-  const [formProject, setFormProject] = useState('');
+  const [formProjectId, setFormProjectId] = useState<string>('');
+  const [availableProjects, setAvailableProjects] = useState<{ id: number; code: string; title: string }[]>([]);
   const [formDueDate, setFormDueDate] = useState('');
   const [formCrossUnit, setFormCrossUnit] = useState(false);
   const [formChecklists, setFormChecklists] = useState('');
@@ -155,6 +156,12 @@ export function TasksWorkspace({
       setShowCreateForm(true);
     }
   }, [triggerNewModal]);
+
+  useEffect(() => {
+    apiRequest<{ projects: { id: number; code: string; title: string }[] }>('/projects')
+      .then((res) => setAvailableProjects(res.projects ?? []))
+      .catch(() => setAvailableProjects([]));
+  }, []);
 
   async function loadTasks() {
     setLoading(true);
@@ -395,7 +402,7 @@ export function TasksWorkspace({
           assigneeId: formAssigneeId ? Number(formAssigneeId) : null,
           priority: formPriority,
           status: formStatus,
-          projectName: formProject,
+          projectId: formProjectId ? Number(formProjectId) : null,
           dueDate: formDueDate || null,
           isCrossUnit: formCrossUnit,
           checklists: checklistLines,
@@ -404,7 +411,7 @@ export function TasksWorkspace({
       setShowCreateForm(false);
       setFormTitle('');
       setFormDesc('');
-      setFormProject('');
+      setFormProjectId('');
       setFormDueDate('');
       setFormChecklists('');
       setFormCrossUnit(false);
@@ -732,13 +739,19 @@ export function TasksWorkspace({
               onChange={(e) => setFormDueDate(e.target.value)}
               className="px-3 py-2 font-mono bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
             />
-            <input
-              type="text"
-              value={formProject}
-              onChange={(e) => setFormProject(e.target.value)}
-              placeholder="İlgili Proje / Sezon"
+            <select
+              aria-label="Bağlı proje"
+              value={formProjectId}
+              onChange={(e) => setFormProjectId(e.target.value)}
               className="px-3 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
-            />
+            >
+              <option value="">Bağlı Proje (Opsiyonel)</option>
+              {availableProjects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code ? `${p.code} · ` : ''}{p.title}
+                </option>
+              ))}
+            </select>
             <select
               value={formStatus}
               onChange={(e) => setFormStatus(e.target.value as TaskStatus)}
@@ -1388,6 +1401,47 @@ export function TasksWorkspace({
                       className="w-full px-2.5 py-2 font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-[#434655] mb-1">
+                      Bağlı Proje
+                    </label>
+                    <select
+                      value={selectedTask.projectId ?? ''}
+                      onChange={(e) =>
+                        void handleUpdateSelectedField({ projectId: e.target.value ? Number(e.target.value) : null })
+                      }
+                      className="w-full px-2.5 py-2 bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+                    >
+                      <option value="">Proje bağlantısı yok</option>
+                      {availableProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code ? `${p.code} · ` : ''}{p.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {selectedTask.meetingId && (
+                    <div className="sm:col-span-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F3F3F3]/80 dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-800 text-xs">
+                      <span className="text-[#434655] dark:text-slate-300">
+                        Kaynak Toplantı:{' '}
+                        <strong className="text-[#1A1C1C] dark:text-white">
+                          {selectedTask.meetingTitle || `Toplantı #${selectedTask.meetingId}`}
+                        </strong>
+                        {selectedTask.meetingScheduledAt
+                          ? ` · ${formatIstanbulDate(selectedTask.meetingScheduledAt)}`
+                          : ''}
+                      </span>
+                      {onNavigatePath && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigatePath('/secretariat')}
+                          className="text-[#004AC6] dark:text-blue-400 font-semibold hover:underline shrink-0 cursor-pointer"
+                        >
+                          Toplantıya Git →
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {selectedTask.description && (

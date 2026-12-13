@@ -12,6 +12,7 @@ export type AppSection =
   | 'mail'
   | 'governance'
   | 'secretariat'
+  | 'approvals'
   | 'ensemble'
   | 'calendar'
   | 'announcements'
@@ -42,7 +43,13 @@ export type AppSection =
   | 'risks'
   | 'helpdesk'
   | 'templates'
-  | 'timeline';
+  | 'timeline'
+  | 'journey'
+  | 'roadmap'
+  | 'sg_desk'
+  | 'parantez'
+  | 'ventures'
+  | 'legal';
 
 export interface ParsedRoute {
   section: AppSection;
@@ -58,6 +65,10 @@ const PATH_TO_SECTION: Record<string, AppSection> = {
   tasks: 'tasks',
   works: 'works',
   timeline: 'timeline',
+  journey: 'journey',
+  yolculuk: 'journey',
+  roadmap: 'roadmap',
+  'yol-haritasi': 'roadmap',
   connect: 'connect',
   projects: 'projects',
   events: 'events',
@@ -65,6 +76,8 @@ const PATH_TO_SECTION: Record<string, AppSection> = {
   mail: 'mail',
   governance: 'governance',
   secretariat: 'secretariat',
+  approvals: 'approvals',
+  onaylar: 'approvals',
   ensemble: 'ensemble',
   calendar: 'calendar',
   announcements: 'announcements',
@@ -105,6 +118,13 @@ const PATH_TO_SECTION: Record<string, AppSection> = {
   'support-tickets': 'helpdesk',
   users: 'governance',
   templates: 'templates',
+  'sg-desk': 'sg_desk',
+  sg_desk: 'sg_desk',
+  parantez: 'parantez',
+  ventures: 'ventures',
+  girisimler: 'ventures',
+  legal: 'legal',
+  hukuk: 'legal',
 };
 
 const VALID_UNIT_MODULES = new Set<UnitModuleId>([
@@ -173,6 +193,7 @@ export function buildRoutePath(route: Partial<ParsedRoute> & { section: AppSecti
   if (route.section === 'open_calls') return '/open-calls';
   if (route.section === 'production_lifecycle') return '/production-lifecycle';
   if (route.section === 'media_archive') return '/media-archive';
+  if (route.section === 'sg_desk') return '/sg-desk';
   return `/${route.section}`;
 }
 
@@ -188,6 +209,7 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   mail: 'E-posta',
   governance: 'Ekip',
   secretariat: 'Yürütme Kurulu',
+  approvals: 'Onay Merkezi',
   ensemble: 'Ensemble Consensus',
   calendar: 'Takvim',
   announcements: 'Resmi Duyurular',
@@ -219,4 +241,10 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   helpdesk: 'İç Destek Merkezi',
   templates: 'Şablon & Dışa Aktarım',
   timeline: 'Kurumsal İlerleme',
+  journey: "CMP'nin Yolculuğu",
+  roadmap: 'CMP OS Yol Haritası',
+  sg_desk: 'Genel Sekreterlik Masası',
+  parantez: 'Parantez Derneği',
+  ventures: 'Girişimler Merkezi',
+  legal: 'Hukuki Danışmanlık',
 };

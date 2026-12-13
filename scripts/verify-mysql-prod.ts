@@ -1,13 +1,14 @@
 /**
- * Production Hostinger MySQL Pre-Flight & Smoke Verification Script
+ * Production Hostinger MySQL Pre-Flight & Smoke Verification Script (v3.4.0 — Migrations 001..013)
  *
  * Verifies:
- *  1. Live MySQL connection, server version, latency, pool configuration
- *  2. Idempotent execution of MySQL migrations 001..004
+ *  1. Live MySQL 8 / MariaDB connection, server version, latency, pool configuration
+ *  2. Idempotent execution of ALL MySQL migrations (001..latest)
  *  3. Presence of all expected tables with InnoDB engine & utf8mb4 collation
- *  4. Real Turkish UTF-8mb4 (ğüşiöçĞÜŞİÖÇ) write/read/rollback test (leaves DB clean!)
+ *  4. Presence of critical foreign keys, indexes, and Stage 9-10 columns (009..013)
+ *  5. Real Turkish UTF-8mb4 (ğüşiöçĞÜŞİÖÇ) write/read/rollback test (leaves DB clean!)
  *
- * Usage:
+ * Usage (run ONLY after taking a mysqldump backup):
  *   DB_DIALECT=mysql DB_HOST=... DB_PORT=3306 DB_NAME=... DB_USER=... DB_PASSWORD=... \
  *   npm run db:verify-mysql
  */
@@ -26,11 +27,25 @@ function extractExpectedTables(): string[] {
   return [...names].sort();
 }
 
+const CRITICAL_COLUMNS: [string, string][] = [
+  ['tasks', 'project_id'],
+  ['tasks', 'meeting_id'],
+  ['tasks', 'resolution_id'],
+  ['tasks', 'resolution_item_key'],
+  ['executive_board_settings', 'voting_policy_json'],
+  ['board_resolutions', 'execution_status'],
+  ['calendar_events', 'google_etag'],
+  ['calendar_events', 'sync_conflict_note'],
+  ['calendar_events', 'sync_retry_count'],
+  ['google_workspace_connections', 'calendar_sync_token'],
+  ['approval_routing_policies', 'policy_key'],
+];
+
 async function main() {
   const client = createDbClientFromEnv({ ...process.env, DB_DIALECT: 'mysql' });
 
   try {
-    console.log('[ÇMP Core MySQL Doğrulama] Bağlantı test ediliyor...');
+    console.log(`[CMP OS MySQL Doğrulama] Bağlantı test ediliyor (toplam ${MYSQL_MIGRATIONS.length} migrasyon)...`);
     const health = await client.healthCheck();
     if (!health.ok) {
       console.error(`[HATA] MySQL bağlantısı kurulamadı (${health.location}): ${health.error}`);
@@ -88,11 +103,34 @@ async function main() {
     }
     console.log(`[OK] Tüm ${expectedTables.length} kurumsal tablo MySQL şemasında doğrulandı.`);
     if (wrongEngine.length > 0) {
-      console.warn(`[UYARI] InnoDB olmayan tablolar: ${wrongEngine.join(', ')}`);
+      throw new Error(`InnoDB olmayan tablolar tespit edildi: ${wrongEngine.join(', ')}`);
     }
     if (wrongCollation.length > 0) {
-      console.warn(`[UYARI] utf8mb4 olmayan tablolar: ${wrongCollation.join(', ')}`);
+      throw new Error(`utf8mb4 olmayan tablolar tespit edildi: ${wrongCollation.join(', ')}`);
     }
+    console.log('[OK] Tüm tablolar InnoDB ve utf8mb4 karakter seti kullanıyor.');
+
+    // Verify critical columns from 009..013
+    const colRows = await client.query<{ TABLE_NAME: string; COLUMN_NAME: string }>(
+      `SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()`,
+    );
+    const colSet = new Set(colRows.map((c) => `${c.TABLE_NAME}.${c.COLUMN_NAME}`));
+    const missingCols = CRITICAL_COLUMNS.filter(([t, c]) => !colSet.has(`${t}.${c}`)).map(([t, c]) => `${t}.${c}`);
+    if (missingCols.length > 0) {
+      throw new Error(`Eksik 009–013 sütunları: ${missingCols.join(', ')}`);
+    }
+    console.log(`[OK] ${CRITICAL_COLUMNS.length} kritik 009–013 sütunu doğrulandı.`);
+
+    // Verify foreign keys & indexes count
+    const fkRow = await client.get<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+       WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
+    );
+    const idxRow = await client.get<{ c: number }>(
+      `SELECT COUNT(DISTINCT INDEX_NAME) AS c FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME != 'PRIMARY'`,
+    );
+    console.log(`[OK] Şema bütünlüğü: ${Number(fkRow?.c || 0)} yabancı anahtar, ${Number(idxRow?.c || 0)} ikincil indeks.`);
 
     // Non-destructive UTF-8mb4 Turkish character round-trip inside a rolled-back transaction
     const sampleTr = 'Çağdaş Müzik Platformu — ğüşiöçĞÜŞİÖÇ — İstanbul';
@@ -124,10 +162,15 @@ async function main() {
     }
     console.log('[OK] UTF-8mb4 Türkçe karakter yazma/okuma + transaction rollback doğrulandı (veritabanında iz bırakılmadı).');
 
-    const userCount = await client.get<{ c: number }>('SELECT COUNT(*) AS c FROM users');
-    const unitCount = await client.get<{ c: number }>('SELECT COUNT(*) AS c FROM units');
+    const [userCount, unitCount, taskCount, projectCount, eventCount] = await Promise.all([
+      client.get<{ c: number }>('SELECT COUNT(*) AS c FROM users'),
+      client.get<{ c: number }>('SELECT COUNT(*) AS c FROM units'),
+      client.get<{ c: number }>('SELECT COUNT(*) AS c FROM tasks'),
+      client.get<{ c: number }>('SELECT COUNT(*) AS c FROM projects'),
+      client.get<{ c: number }>('SELECT COUNT(*) AS c FROM events'),
+    ]);
     console.log(
-      `[ÖZET] Üretim MySQL doğrulaması BAŞARILI. Mevcut kayıtlar: users=${Number(userCount?.c || 0)}, units=${Number(unitCount?.c || 0)}.`,
+      `[ÖZET] Üretim MySQL doğrulaması BAŞARILI. Mevcut kayıtlar: users=${Number(userCount?.c || 0)}, units=${Number(unitCount?.c || 0)}, tasks=${Number(taskCount?.c || 0)}, projects=${Number(projectCount?.c || 0)}, events=${Number(eventCount?.c || 0)}.`,
     );
   } finally {
     await client.close();
@@ -135,6 +178,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[ÇMP Core MySQL Doğrulama HATASI]', err?.message || err);
+  console.error('[CMP OS MySQL Doğrulama HATASI]', err?.message || err);
   process.exit(1);
 });

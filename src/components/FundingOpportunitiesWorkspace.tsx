@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { FinanceOverviewPanel } from './Stage10Panels.tsx';
 
 interface FundingOpportunitiesWorkspaceProps {
   units: { id: number; name: string }[];
@@ -39,7 +40,7 @@ export const FundingOpportunitiesWorkspace: React.FC<FundingOpportunitiesWorkspa
   const [scanLogs, setScanLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
-  const [tab, setTab] = useState<'opportunities' | 'sources' | 'logs'>('opportunities');
+  const [tab, setTab] = useState<'opportunities' | 'finance' | 'sources' | 'logs'>('opportunities');
   const [filterEligibility, setFilterEligibility] = useState('all');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -210,10 +211,11 @@ export const FundingOpportunitiesWorkspace: React.FC<FundingOpportunitiesWorkspa
 
       {/* Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E8E8] pb-3">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               ['opportunities', `Fon Fırsatları (${opportunities.length})`],
+              ['finance', 'Bütçe & Sponsorluk'],
               ['sources', `Resmi Kaynak Listesi (${sources.length})`],
               ['logs', `Doğrulama Tarama Günlükleri (${scanLogs.length})`],
             ] as const
@@ -222,7 +224,7 @@ export const FundingOpportunitiesWorkspace: React.FC<FundingOpportunitiesWorkspa
               key={k}
               type="button"
               onClick={() => setTab(k)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 tab === k ? 'bg-[#1A1C1C] text-white' : 'bg-white border border-[#E8E8E8] text-[#434655] hover:bg-[#F3F3F3]'
               }`}
             >
@@ -513,6 +515,8 @@ export const FundingOpportunitiesWorkspace: React.FC<FundingOpportunitiesWorkspa
             )}
           </div>
         </div>
+      ) : tab === 'finance' ? (
+        <FinanceOverviewPanel units={units} />
       ) : (
         <div className="bg-white border border-[#E8E8E8] rounded-xl divide-y divide-[#E8E8E8]">
           {scanLogs.length === 0 ? (

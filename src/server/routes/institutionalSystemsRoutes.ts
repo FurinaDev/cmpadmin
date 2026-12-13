@@ -4,6 +4,8 @@ import QRCode from 'qrcode';
 import {
   canAccessDocument,
   canAccessHrRecords,
+  canAccessMeeting,
+  canAccessResolution,
   canAccessUnitWorkspace,
   isArtisticCoordinator,
   isExecutive,
@@ -375,6 +377,12 @@ export function createInstitutionalSystemsRouter(): Router {
         scope: r.scope,
         unitId: r.unit_id ? Number(r.unit_id) : null,
         unitName: r.unit_name || null,
+        projectId: r.project_id ? Number(r.project_id) : null,
+        eventId: r.event_id ? Number(r.event_id) : null,
+        resolutionId: r.resolution_id ? Number(r.resolution_id) : null,
+        meetingId: r.meeting_id ? Number(r.meeting_id) : null,
+        linkedDocumentId: r.linked_document_id ? Number(r.linked_document_id) : null,
+        googleDriveUrl: r.google_drive_url || '',
         contentMd: r.content_md,
         version: Number(r.version || 1),
         tags: safeJsonParse<string[]>(r.tags_json, []),
@@ -386,6 +394,160 @@ export function createInstitutionalSystemsRouter(): Router {
     return res.json({ articles: visible });
   });
 
+  // Stage 10B: Institutional Memory Index (links existing records without duplicating files)
+  router.get('/knowledge/memory-index', requireAuth, async (req: AuthedRequest, res) => {
+    const authz = req.authz!;
+    const isAdvisory = authz.actor.globalRole === 'advisory_board';
+    const isExecUser = isExecutive(authz.actor);
+
+    const [articles, docs, meetings, resolutions, projects, events] = await Promise.all([
+      dbClient.query<any>(
+        `SELECT k.id, k.title, k.category, k.scope, k.unit_id, k.author_id, k.project_id, k.event_id,
+                k.resolution_id, k.meeting_id, k.linked_document_id, k.google_drive_url, k.updated_at,
+                u.name AS unit_name
+         FROM knowledge_articles k
+         LEFT JOIN units u ON u.id = k.unit_id
+         ORDER BY k.updated_at DESC LIMIT 80`,
+      ),
+      dbClient.query<any>(
+        `SELECT d.id, d.title, d.category, d.access_level, d.unit_id, d.uploaded_by, d.google_drive_url, d.file_name, d.created_at
+         FROM documents d ORDER BY d.created_at DESC LIMIT 60`,
+      ),
+      !isAdvisory
+        ? dbClient.query<any>(
+            `SELECT m.id, m.title, m.meeting_type, m.unit_id, m.scheduled_at, m.created_by, m.google_doc_url,
+                    CASE WHEN TRIM(COALESCE(m.minutes_text, '')) <> '' THEN 1 ELSE 0 END AS has_minutes
+             FROM board_meetings m ORDER BY m.scheduled_at DESC LIMIT 30`,
+          )
+        : Promise.resolve([]),
+      !isAdvisory
+        ? dbClient.query<any>(
+            `SELECT r.id, r.ref_code, r.decision_text, r.status, r.execution_status, r.responsible_unit_id, r.responsible_user_id, r.created_at
+             FROM board_resolutions r ORDER BY r.id DESC LIMIT 30`,
+          )
+        : Promise.resolve([]),
+      !isAdvisory
+        ? dbClient.query<any>(
+            `SELECT p.id, p.code, p.title, p.status, p.unit_id, p.start_date, p.end_date, u.name AS unit_name
+             FROM projects p LEFT JOIN units u ON u.id = p.unit_id ORDER BY p.id DESC LIMIT 30`,
+          )
+        : Promise.resolve([]),
+      dbClient.query<any>(
+        `SELECT e.id, e.title, e.event_type, e.status, e.event_date, e.venue, e.unit_id, u.name AS unit_name
+         FROM events e LEFT JOIN units u ON u.id = e.unit_id ORDER BY e.event_date DESC LIMIT 30`,
+      ),
+    ]);
+
+    const visibleArticles = articles.filter((a) =>
+      canAccessDocument(authz, {
+        accessLevel: a.scope,
+        unitId: a.unit_id ? Number(a.unit_id) : null,
+        uploadedBy: Number(a.author_id || 0),
+      }),
+    );
+
+    const visibleDocs = docs.filter((d) =>
+      canAccessDocument(authz, {
+        accessLevel: d.access_level,
+        unitId: d.unit_id ? Number(d.unit_id) : null,
+        uploadedBy: Number(d.uploaded_by || 0),
+      }),
+    );
+
+    const visibleMeetings = meetings.filter((m) =>
+      canAccessMeeting(authz, {
+        meetingType: m.meeting_type || 'unit',
+        unitId: m.unit_id ? Number(m.unit_id) : null,
+        createdBy: Number(m.created_by || 0),
+      }),
+    );
+
+    const visibleResolutions = resolutions.filter((r) =>
+      canAccessResolution(authz, {
+        responsibleUnitId: r.responsible_unit_id ? Number(r.responsible_unit_id) : null,
+        responsibleUserId: r.responsible_user_id ? Number(r.responsible_user_id) : null,
+      }),
+    );
+
+    const visibleProjects = projects.filter(
+      (p) => isExecUser || !p.unit_id || canAccessUnitWorkspace(authz, Number(p.unit_id)),
+    );
+
+    const visibleEvents = events.filter((e) => !isAdvisory || e.status !== 'draft');
+
+    return res.json({
+      counts: {
+        articles: visibleArticles.length,
+        documents: visibleDocs.length,
+        meetings: visibleMeetings.length,
+        resolutions: visibleResolutions.length,
+        projects: visibleProjects.length,
+        events: visibleEvents.length,
+      },
+      proceduresAndGuides: visibleArticles.map((a) => ({
+        id: Number(a.id),
+        title: a.title,
+        category: a.category,
+        scope: a.scope,
+        unitName: a.unit_name || null,
+        projectId: a.project_id ? Number(a.project_id) : null,
+        eventId: a.event_id ? Number(a.event_id) : null,
+        resolutionId: a.resolution_id ? Number(a.resolution_id) : null,
+        meetingId: a.meeting_id ? Number(a.meeting_id) : null,
+        linkedDocumentId: a.linked_document_id ? Number(a.linked_document_id) : null,
+        googleDriveUrl: a.google_drive_url || '',
+        updatedAt: a.updated_at,
+      })),
+      meetingMinutes: visibleMeetings.map((m) => ({
+        id: Number(m.id),
+        title: m.title,
+        meetingType: m.meeting_type,
+        scheduledAt: m.scheduled_at,
+        hasMinutes: Boolean(m.has_minutes),
+        googleDocUrl: m.google_doc_url || '',
+        path: m.meeting_type === 'executive_board' ? '/secretariat' : '/calendar',
+      })),
+      keyResolutions: visibleResolutions.map((r) => ({
+        id: Number(r.id),
+        resolutionNo: r.ref_code,
+        title: r.decision_text,
+        status: r.status,
+        executionStatus: r.execution_status,
+        createdAt: r.created_at,
+        path: '/secretariat',
+      })),
+      projectArchives: visibleProjects.map((p) => ({
+        id: Number(p.id),
+        code: p.code,
+        title: p.title,
+        status: p.status,
+        unitName: p.unit_name || null,
+        startDate: p.start_date,
+        endDate: p.end_date,
+        path: '/projects',
+      })),
+      eventHistories: visibleEvents.map((e) => ({
+        id: Number(e.id),
+        title: e.title,
+        eventType: e.event_type,
+        status: e.status,
+        eventDate: e.event_date,
+        venue: e.venue,
+        unitName: e.unit_name || null,
+        path: '/events',
+      })),
+      institutionalDocuments: visibleDocs.map((d) => ({
+        id: Number(d.id),
+        title: d.title,
+        category: d.category,
+        googleDriveUrl: d.google_drive_url || '',
+        fileName: d.file_name || '',
+        createdAt: d.created_at,
+        path: '/documents',
+      })),
+    });
+  });
+
   router.post('/knowledge', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
     const {
@@ -393,6 +555,12 @@ export function createInstitutionalSystemsRouter(): Router {
       category = 'Kurum Yönergesi',
       scope = 'organization',
       unitId = null,
+      projectId = null,
+      eventId = null,
+      resolutionId = null,
+      meetingId = null,
+      linkedDocumentId = null,
+      googleDriveUrl = '',
       contentMd = '',
       tags = [],
       isAccessibilityGuide = false,
@@ -400,6 +568,11 @@ export function createInstitutionalSystemsRouter(): Router {
 
     if (!title || String(title).trim().length < 3) {
       return res.status(400).json({ error: 'Bilgi tabanı başlığı en az 3 karakter olmalıdır.' });
+    }
+
+    const cleanDriveUrl = String(googleDriveUrl || '').trim();
+    if (cleanDriveUrl && !/^https:\/\/.+/i.test(cleanDriveUrl)) {
+      return res.status(400).json({ error: 'Google Drive bağlantısı geçerli bir HTTPS adresi olmalıdır.' });
     }
 
     const numericUnitId = unitId ? Number(unitId) : null;
@@ -412,14 +585,20 @@ export function createInstitutionalSystemsRouter(): Router {
 
     const slug = `${slugify(String(title))}-${crypto.randomBytes(2).toString('hex')}`;
     const insert = await dbClient.run(
-      `INSERT INTO knowledge_articles (slug, title, category, scope, unit_id, content_md, version, tags_json, is_accessibility_guide, author_id, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      `INSERT INTO knowledge_articles (slug, title, category, scope, unit_id, project_id, event_id, resolution_id, meeting_id, linked_document_id, google_drive_url, content_md, version, tags_json, is_accessibility_guide, author_id, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
       [
         slug,
         String(title).trim(),
         String(category).trim(),
         scope,
         numericUnitId,
+        projectId ? Number(projectId) : null,
+        eventId ? Number(eventId) : null,
+        resolutionId ? Number(resolutionId) : null,
+        meetingId ? Number(meetingId) : null,
+        linkedDocumentId ? Number(linkedDocumentId) : null,
+        cleanDriveUrl,
         String(contentMd),
         JSON.stringify(Array.isArray(tags) ? tags : []),
         isAccessibilityGuide ? 1 : 0,
@@ -434,7 +613,13 @@ export function createInstitutionalSystemsRouter(): Router {
       [insert.lastInsertRowid, String(contentMd), 'İlk sürüm oluşturuldu', req.user!.id],
     );
 
-    await writeAuditLogAsync(req.user!, 'knowledge.created', 'knowledge_article', insert.lastInsertRowid, { title, scope });
+    await writeAuditLogAsync(req.user!, 'knowledge.created', 'knowledge_article', insert.lastInsertRowid, {
+      title,
+      scope,
+      projectId: projectId ? Number(projectId) : null,
+      eventId: eventId ? Number(eventId) : null,
+      resolutionId: resolutionId ? Number(resolutionId) : null,
+    });
     return res.status(201).json({ id: insert.lastInsertRowid, slug });
   });
 
@@ -450,14 +635,40 @@ export function createInstitutionalSystemsRouter(): Router {
       (existing.unit_id && canAccessUnitWorkspace(authz, Number(existing.unit_id)));
     if (!canEdit) return res.status(403).json({ error: 'Bu bilgi kaydını düzenleme yetkiniz yok.' });
 
+    const cleanDriveUrl =
+      req.body?.googleDriveUrl !== undefined ? String(req.body.googleDriveUrl || '').trim() : existing.google_drive_url || '';
+    if (cleanDriveUrl && !/^https:\/\/.+/i.test(cleanDriveUrl)) {
+      return res.status(400).json({ error: 'Google Drive bağlantısı geçerli bir HTTPS adresi olmalıdır.' });
+    }
+
     const nextVersion = Number(existing.version || 1) + 1;
     const nextTitle = req.body?.title ? String(req.body.title).trim() : existing.title;
     const nextContent = req.body?.contentMd !== undefined ? String(req.body.contentMd) : existing.content_md;
     const changeNote = String(req.body?.changeNote || `v${nextVersion} güncellendi`).trim();
+    const nextProjectId = req.body?.projectId !== undefined ? (req.body.projectId ? Number(req.body.projectId) : null) : existing.project_id;
+    const nextEventId = req.body?.eventId !== undefined ? (req.body.eventId ? Number(req.body.eventId) : null) : existing.event_id;
+    const nextResolutionId = req.body?.resolutionId !== undefined ? (req.body.resolutionId ? Number(req.body.resolutionId) : null) : existing.resolution_id;
+    const nextMeetingId = req.body?.meetingId !== undefined ? (req.body.meetingId ? Number(req.body.meetingId) : null) : existing.meeting_id;
+    const nextLinkedDocId = req.body?.linkedDocumentId !== undefined ? (req.body.linkedDocumentId ? Number(req.body.linkedDocumentId) : null) : existing.linked_document_id;
 
     await dbClient.run(
-      `UPDATE knowledge_articles SET title = ?, content_md = ?, version = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
-      [nextTitle, nextContent, nextVersion, req.user!.id, utcNowSql(), id],
+      `UPDATE knowledge_articles
+       SET title = ?, content_md = ?, version = ?, project_id = ?, event_id = ?, resolution_id = ?, meeting_id = ?, linked_document_id = ?, google_drive_url = ?, updated_by = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextTitle,
+        nextContent,
+        nextVersion,
+        nextProjectId,
+        nextEventId,
+        nextResolutionId,
+        nextMeetingId,
+        nextLinkedDocId,
+        cleanDriveUrl,
+        req.user!.id,
+        utcNowSql(),
+        id,
+      ],
     );
     await dbClient.run(
       `INSERT INTO knowledge_revisions (article_id, version, content_md, change_note, edited_by) VALUES (?, ?, ?, ?, ?)`,

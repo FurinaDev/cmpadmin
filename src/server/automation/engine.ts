@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DbClient } from '../database/client.ts';
 import { utcNowSql } from '../database/client.ts';
+import { createDedupedNotificationAsync } from '../db.ts';
 import { safeJsonParse } from '../security.ts';
 
 export interface AutomationRuleRow {
@@ -109,6 +110,23 @@ export async function releaseAutomationLock(client: DbClient, lockName: string, 
   await client.run('DELETE FROM automation_job_locks WHERE lock_name = ? AND locked_by = ?', [lockName, ownerId]);
 }
 
+function addDaysIso(baseDate: Date, offsetDays: number): string {
+  const istMs = baseDate.getTime() + 3 * 60 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+async function getActiveUnitCoordinatorIds(client: DbClient, unitId: number | null): Promise<number[]> {
+  if (!unitId) return [];
+  const rows = await client.query<{ user_id: number }>(
+    `SELECT c.user_id
+     FROM active_unit_coordinators c
+     JOIN users u ON u.id = c.user_id AND u.is_active = 1
+     WHERE c.unit_id = ?`,
+    [unitId],
+  );
+  return rows.map((r) => Number(r.user_id)).filter((id) => id > 0);
+}
+
 export async function executeAutomationRule(
   client: DbClient,
   ruleId: number,
@@ -117,6 +135,7 @@ export async function executeAutomationRule(
     isDryRun?: boolean;
     idempotencyKey?: string;
     attempt?: number;
+    nowDate?: Date;
   },
 ): Promise<AutomationRunResult> {
   const raw = await client.get<any>('SELECT * FROM automation_rules WHERE id = ?', [ruleId]);
@@ -145,9 +164,10 @@ export async function executeAutomationRule(
   };
 
   const isDryRun = Boolean(options.isDryRun);
+  const nowDate = options.nowDate || new Date();
   const idemKey =
     options.idempotencyKey ||
-    `${rule.slug}:${options.triggerSource}:${isDryRun ? 'dry' : 'live'}:${new Date().toISOString().slice(0, 16)}:${crypto.randomBytes(3).toString('hex')}`;
+    `${rule.slug}:${options.triggerSource}:${isDryRun ? 'dry' : 'live'}:${nowDate.toISOString().slice(0, 16)}:${crypto.randomBytes(3).toString('hex')}`;
 
   // Idempotency check for non-dry runs
   if (!isDryRun) {
@@ -171,8 +191,33 @@ export async function executeAutomationRule(
   }
 
   const nowSql = utcNowSql();
-  const todayIso = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const tomorrowIso = new Date(Date.now() + 27 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayIso = addDaysIso(nowDate, 0);
+  const tomorrowIso = addDaysIso(nowDate, 1);
+  const plusTwoDaysIso = addDaysIso(nowDate, 2);
+  const plusFiveDaysIso = addDaysIso(nowDate, 5);
+
+  const sendAutoNotification = async (params: {
+    userId: number;
+    title: string;
+    message: string;
+    linkPath: string;
+    dedupeKey: string;
+    isUrgent?: boolean;
+  }): Promise<boolean> => {
+    const res = await createDedupedNotificationAsync({
+      userId: params.userId,
+      category: 'automation',
+      title: params.title,
+      message: params.message,
+      linkPath: params.linkPath,
+      dedupeKey: params.dedupeKey,
+      isAutomated: true,
+      isUrgent: Boolean(params.isUrgent),
+      nowDate,
+      client,
+    });
+    return res.created;
+  };
 
   let runId: number | null = null;
   const insertRes = await client.run(
@@ -218,16 +263,19 @@ export async function executeAutomationRule(
         for (const u of execUsers) {
           plannedActions.push(`Bildirim -> ${u.full_name}: ${digestMsg}`);
           if (!isDryRun) {
-            await client.run(
-              'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-              [u.id, 'automation', `Günlük Kurum Özeti (${todayIso})`, digestMsg, '/dashboard'],
-            );
-            recordsAffected++;
+            const sent = await sendAutoNotification({
+              userId: Number(u.id),
+              title: `Günlük Kurum Özeti (${todayIso})`,
+              message: digestMsg,
+              linkPath: '/dashboard',
+              dedupeKey: `auto:daily-digest:${todayIso}:u${u.id}`,
+            });
+            if (sent) recordsAffected++;
           }
         }
         summary = isDryRun
           ? `[Dry-Run] ${execUsers.length} yönetici için günlük özet hesaplandı: ${digestMsg}`
-          : `${recordsAffected} yöneticiye günlük kurum özeti bildirimi gönderildi.`;
+          : `${recordsAffected} yöneticiye tekilleştirilmiş günlük kurum özeti bildirimi gönderildi.`;
         break;
       }
 
@@ -244,6 +292,7 @@ export async function executeAutomationRule(
            FROM tasks
            WHERE status NOT IN ('completed', 'cancelled')
              AND due_date IS NOT NULL
+             AND due_date != ''
              AND due_date <= ?
            LIMIT 50`,
           [tomorrowIso],
@@ -257,54 +306,94 @@ export async function executeAutomationRule(
               `${isOverdue ? 'Gecikme uyarısı' : 'Teslim hatırlatması'} -> ${task.code} (${task.title})`,
             );
             if (!isDryRun) {
-              await client.run(
-                'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-                [
-                  task.assignee_id,
-                  'automation',
-                  isOverdue ? `Gecikmiş Görev: ${task.code}` : `Yaklaşan Görev Teslimi: ${task.code}`,
-                  `"${task.title}" görevinin teslim tarihi: ${task.due_date}.`,
-                  '/tasks',
-                ],
+              const sent = await sendAutoNotification({
+                userId: Number(task.assignee_id),
+                title: isOverdue ? `Gecikmiş Görev: ${task.code}` : `Yaklaşan Görev Teslimi: ${task.code}`,
+                message: `"${task.title}" görevinin teslim tarihi: ${task.due_date}.`,
+                linkPath: '/tasks',
+                dedupeKey: `auto:${isOverdue ? 'task-overdue' : 'task-due'}:${task.id}:u${task.assignee_id}:${todayIso}`,
+              });
+              if (sent) recordsAffected++;
+            }
+          }
+
+          // Stage 7: Overdue tasks ALSO notify active unit coordinator(s) cleanly without duplicating if assignee == coordinator
+          if (isOverdue && task.unit_id) {
+            const coordIds = await getActiveUnitCoordinatorIds(client, Number(task.unit_id));
+            for (const coordId of coordIds) {
+              if (coordId === Number(task.assignee_id)) continue;
+              plannedActions.push(
+                `Koordinatör gecikme bildirimi (u#${coordId}) -> ${task.code} (${task.title})`,
               );
-              recordsAffected++;
+              if (!isDryRun) {
+                const sent = await sendAutoNotification({
+                  userId: coordId,
+                  title: `Biriminizde Gecikmiş Görev: ${task.code}`,
+                  message: `"${task.title}" görevi ${task.due_date} teslim tarihini geçmiştir. Takip edilmesi önerilir.`,
+                  linkPath: '/tasks',
+                  dedupeKey: `auto:task-overdue-coord:${task.id}:u${coordId}:${todayIso}`,
+                });
+                if (sent) recordsAffected++;
+              }
             }
           }
         }
         summary = isDryRun
           ? `[Dry-Run] ${recordsScanned} yaklaşan/gecikmiş görev tarandı, ${plannedActions.length} hatırlatma planlandı.`
-          : `${recordsScanned} görev tarandı, ${recordsAffected} hatırlatma bildirimi gönderildi.`;
+          : `${recordsScanned} görev tarandı, ${recordsAffected} tekilleştirilmiş hatırlatma bildirimi gönderildi.`;
         break;
       }
 
       case 'check_resolution_actions': {
-        const adopted = await client.query<{ id: number; ref_code: string; decision_text: string; responsible_user_id: number | null }>(
-          "SELECT id, ref_code, decision_text, responsible_user_id FROM board_resolutions WHERE status = 'adopted' LIMIT 30",
+        const adopted = await client.query<{
+          id: number;
+          ref_code: string;
+          decision_text: string;
+          responsible_user_id: number | null;
+          responsible_unit_id: number | null;
+        }>(
+          "SELECT id, ref_code, decision_text, responsible_user_id, responsible_unit_id FROM board_resolutions WHERE status = 'adopted' LIMIT 30",
         );
         recordsScanned = adopted.length;
         const secUsers = await client.query<{ id: number }>(
-          "SELECT id FROM users WHERE is_active = 1 AND global_role IN ('secretary_general', 'general_artistic_director')",
+          "SELECT id FROM users WHERE is_active = 1 AND global_role IN ('secretary_general', 'general_artistic_director') ORDER BY CASE global_role WHEN 'secretary_general' THEN 0 ELSE 1 END",
         );
         for (const res of adopted) {
-          plannedActions.push(`Karar aksiyon kontrolü -> ${res.ref_code}`);
-          if (!isDryRun && secUsers.length > 0) {
-            const targetUserId = res.responsible_user_id || secUsers[0].id;
-            await client.run(
-              'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-              [
-                targetUserId,
-                'automation',
-                `Karar Uygulama Kontrolü: ${res.ref_code}`,
-                `${res.ref_code} numaralı kararın görev eşleştirmesi ve termin takibi kontrol edilmelidir.`,
-                '/secretariat',
-              ],
-            );
-            recordsAffected++;
+          const linkedStats = await client.get<{ total: number; overdue: number }>(
+            `SELECT
+               COUNT(*) AS total,
+               SUM(CASE WHEN status NOT IN ('completed', 'cancelled') AND due_date IS NOT NULL AND due_date != '' AND due_date < ? THEN 1 ELSE 0 END) AS overdue
+             FROM tasks
+             WHERE resolution_id = ?`,
+            [todayIso, res.id],
+          );
+          const totalLinked = Number(linkedStats?.total || 0);
+          const overdueLinked = Number(linkedStats?.overdue || 0);
+          if (totalLinked > 0 && overdueLinked === 0) continue;
+
+          const reason =
+            totalLinked === 0
+              ? 'henüz göreve dönüştürülmedi'
+              : `${overdueLinked} bağlı görevi gecikmede`;
+          plannedActions.push(`Karar aksiyon kontrolü -> ${res.ref_code} (${reason})`);
+
+          if (!isDryRun) {
+            const targetUserId = Number(res.responsible_user_id || secUsers[0]?.id || 0);
+            if (targetUserId > 0) {
+              const sent = await sendAutoNotification({
+                userId: targetUserId,
+                title: `Karar Uygulama Kontrolü: ${res.ref_code}`,
+                message: `${res.ref_code} numaralı kabul edilmiş karar ${reason}. Uygulama görevlerini Yürütme Kurulu ekranından kontrol edin.`,
+                linkPath: '/secretariat',
+                dedupeKey: `auto:resolution-action:${res.id}:u${targetUserId}:${todayIso}`,
+              });
+              if (sent) recordsAffected++;
+            }
           }
         }
         summary = isDryRun
-          ? `[Dry-Run] ${recordsScanned} kabul edilmiş Yürütme Kurulu kararı incelendi.`
-          : `${recordsScanned} karar incelendi, ${recordsAffected} uygulama hatırlatması oluşturuldu.`;
+          ? `[Dry-Run] ${recordsScanned} kabul edilmiş Yürütme Kurulu kararı incelendi (${plannedActions.length} aksiyon uyarısı).`
+          : `${recordsScanned} karar incelendi, ${recordsAffected} uygulama hatırlatması gönderildi.`;
         break;
       }
 
@@ -332,19 +421,25 @@ export async function executeAutomationRule(
               [
                 u.id,
                 JSON.stringify(defaultSteps),
-                JSON.stringify({ tasks: true, mentions: true, announcements: true, approvals: true, automations: true }),
+                JSON.stringify({
+                  tasks: true,
+                  mentions: true,
+                  announcements: true,
+                  approvals: true,
+                  automations: true,
+                  quietHoursEnabled: false,
+                  quietHoursStart: '22:00',
+                  quietHoursEnd: '08:00',
+                }),
               ],
             );
-            await client.run(
-              'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-              [
-                u.id,
-                'automation',
-                'Oryantasyon kontrol listeniz hazırlandı',
-                'Üye Merkezi (Member Hub) üzerinden ilk hafta ve ilk 14 gün oryantasyon adımlarınızı takip edebilirsiniz.',
-                '/members',
-              ],
-            );
+            await sendAutoNotification({
+              userId: Number(u.id),
+              title: 'Oryantasyon kontrol listeniz hazırlandı',
+              message: 'Üye Merkezi (Member Hub) üzerinden ilk hafta ve ilk 14 gün oryantasyon adımlarınızı takip edebilirsiniz.',
+              linkPath: '/members',
+              dedupeKey: `auto:onboarding-init:u${u.id}`,
+            });
             recordsAffected++;
           }
         }
@@ -355,8 +450,14 @@ export async function executeAutomationRule(
       }
 
       case 'verify_event_readiness': {
-        const events = await client.query<{ id: number; title: string; created_by: number }>(
-          "SELECT id, title, created_by FROM events WHERE status IN ('planning', 'confirmed') AND event_date >= ? LIMIT 30",
+        const events = await client.query<{
+          id: number;
+          title: string;
+          event_date: string;
+          unit_id: number | null;
+          created_by: number;
+        }>(
+          "SELECT id, title, event_date, unit_id, created_by FROM events WHERE status IN ('planning', 'confirmed') AND event_date >= ? LIMIT 30",
           [todayIso],
         );
         recordsScanned = events.length;
@@ -379,10 +480,212 @@ export async function executeAutomationRule(
               recordsAffected++;
             }
           }
+
+          // Stage 7: Idempotent template preparation tasks for events without prep tasks
+          const existingPrep = await client.get<{ id: number }>(
+            `SELECT id FROM tasks WHERE event_id = ? AND labels_json LIKE '%auto:event-prep%' LIMIT 1`,
+            [ev.id],
+          );
+          if (!existingPrep) {
+            plannedActions.push(`Hazırlık şablon görevi oluştur -> ${ev.title}`);
+            if (!isDryRun) {
+              const coords = await getActiveUnitCoordinatorIds(client, ev.unit_id ? Number(ev.unit_id) : null);
+              const assigneeId = coords[0] || Number(ev.created_by);
+              const prepCode = `EV-${ev.id}-PREP`;
+              await client.run(
+                `INSERT OR IGNORE INTO tasks
+                 (code, title, description, status, priority, unit_id, event_name, event_id, creator_id, assignee_id, due_date, labels_json)
+                 VALUES (?, ?, ?, 'planned', 'normal', ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                  prepCode,
+                  `Etkinlik Hazırlık & Akış Kontrolü: ${ev.title}`,
+                  `${ev.title} (${ev.event_date}) için teknik rider, Run of Show ve erişilebilirlik kontrol listesi hazırlığı.`,
+                  ev.unit_id,
+                  ev.title,
+                  ev.id,
+                  ev.created_by,
+                  assigneeId,
+                  ev.event_date,
+                  JSON.stringify(['auto:event-prep', 'etkinlik-hazirlik']),
+                ],
+              );
+              await sendAutoNotification({
+                userId: assigneeId,
+                title: `Etkinlik Hazırlık Görevi Oluşturuldu: ${ev.title}`,
+                message: `${ev.title} (${ev.event_date}) için standart hazırlık ve erişilebilirlik kontrol görevi (${prepCode}) oluşturuldu.`,
+                linkPath: '/events',
+                dedupeKey: `auto:event-prep:${ev.id}:u${assigneeId}`,
+              });
+              recordsAffected++;
+            }
+          }
         }
         summary = isDryRun
-          ? `[Dry-Run] ${recordsScanned} yaklaşan etkinlik tarandı, ${plannedActions.length} etkinlikte erişilebilirlik şablonu önerildi.`
-          : `${recordsScanned} etkinlik tarandı, ${recordsAffected} etkinliğe standart erişilebilirlik maddeleri eklendi.`;
+          ? `[Dry-Run] ${recordsScanned} yaklaşan etkinlik tarandı, ${plannedActions.length} hazırlık/erişilebilirlik aksiyonu önerildi.`
+          : `${recordsScanned} etkinlik tarandı, ${recordsAffected} hazırlık/erişilebilirlik kaydı oluşturuldu.`;
+        break;
+      }
+
+      case 'remind_project_milestones': {
+        const milestones = await client.query<{
+          id: number;
+          project_id: number;
+          title: string;
+          due_date: string;
+          project_title: string;
+          project_code: string;
+          unit_id: number | null;
+          created_by: number;
+        }>(
+          `SELECT m.id, m.project_id, m.title, m.due_date, p.title AS project_title, p.code AS project_code, p.unit_id, p.created_by
+           FROM project_milestones m
+           JOIN projects p ON p.id = m.project_id
+           WHERE p.status NOT IN ('completed', 'archived')
+             AND m.status != 'completed'
+             AND m.due_date != ''
+             AND m.due_date <= ?
+           LIMIT 40`,
+          [plusFiveDaysIso],
+        );
+        recordsScanned = milestones.length;
+
+        for (const ms of milestones) {
+          const isDelayed = ms.due_date < todayIso;
+          const coords = await getActiveUnitCoordinatorIds(client, ms.unit_id ? Number(ms.unit_id) : null);
+          const recipientIds = Array.from(new Set([Number(ms.created_by), ...coords])).filter((id) => id > 0);
+          for (const uid of recipientIds) {
+            plannedActions.push(
+              `Kilometre taşı uyarısı (u#${uid}) -> ${ms.project_code} / ${ms.title} (${ms.due_date})`,
+            );
+            if (!isDryRun) {
+              const sent = await sendAutoNotification({
+                userId: uid,
+                title: isDelayed
+                  ? `Gecikmiş Proje Kilometre Taşı: ${ms.project_code}`
+                  : `Yaklaşan Proje Kilometre Taşı: ${ms.project_code}`,
+                message: `"${ms.project_title}" projesindeki "${ms.title}" kilometre taşının tarihi: ${ms.due_date}.`,
+                linkPath: '/projects',
+                dedupeKey: `auto:milestone-due:${ms.id}:u${uid}:${todayIso}`,
+              });
+              if (sent) recordsAffected++;
+            }
+          }
+        }
+        summary = isDryRun
+          ? `[Dry-Run] ${recordsScanned} yaklaşan/gecikmiş kilometre taşı tarandı, ${plannedActions.length} hatırlatma planlandı.`
+          : `${recordsScanned} kilometre taşı tarandı, ${recordsAffected} tekilleştirilmiş hatırlatma gönderildi.`;
+        break;
+      }
+
+      case 'followup_meeting_actions': {
+        const meetingTasks = await client.query<{
+          id: number;
+          code: string;
+          title: string;
+          due_date: string | null;
+          assignee_id: number | null;
+          meeting_id: number;
+          meeting_title: string;
+          meeting_creator: number;
+        }>(
+          `SELECT t.id, t.code, t.title, t.due_date, t.assignee_id, t.meeting_id, m.title AS meeting_title, m.created_by AS meeting_creator
+           FROM tasks t
+           JOIN board_meetings m ON m.id = t.meeting_id
+           WHERE t.status NOT IN ('completed', 'cancelled')
+             AND t.due_date IS NOT NULL
+             AND t.due_date != ''
+             AND t.due_date <= ?
+           LIMIT 40`,
+          [plusTwoDaysIso],
+        );
+        recordsScanned = meetingTasks.length;
+
+        for (const mt of meetingTasks) {
+          const recipientIds = Array.from(
+            new Set([Number(mt.assignee_id || 0), Number(mt.meeting_creator || 0)]),
+          ).filter((id) => id > 0);
+          for (const uid of recipientIds) {
+            plannedActions.push(`Toplantı aksiyon takibi (u#${uid}) -> ${mt.code} (${mt.meeting_title})`);
+            if (!isDryRun) {
+              const sent = await sendAutoNotification({
+                userId: uid,
+                title: `Toplantı Aksiyon Takibi: ${mt.code}`,
+                message: `"${mt.meeting_title}" toplantısından açılan "${mt.title}" görevinin teslim tarihi: ${mt.due_date}.`,
+                linkPath: '/tasks',
+                dedupeKey: `auto:meeting-followup:${mt.id}:u${uid}:${todayIso}`,
+              });
+              if (sent) recordsAffected++;
+            }
+          }
+        }
+        summary = isDryRun
+          ? `[Dry-Run] ${recordsScanned} toplantı aksiyon görevi tarandı, ${plannedActions.length} takip hatırlatması planlandı.`
+          : `${recordsScanned} toplantı aksiyon görevi tarandı, ${recordsAffected} takip bildirimi gönderildi.`;
+        break;
+      }
+
+      case 'generate_post_event_review_tasks': {
+        const pastEvents = await client.query<{
+          id: number;
+          title: string;
+          event_date: string;
+          unit_id: number | null;
+          created_by: number;
+        }>(
+          `SELECT id, title, event_date, unit_id, created_by
+           FROM events
+           WHERE status NOT IN ('cancelled')
+             AND event_date < ?
+           ORDER BY event_date DESC
+           LIMIT 30`,
+          [todayIso],
+        );
+        recordsScanned = pastEvents.length;
+
+        for (const ev of pastEvents) {
+          const existingReview = await client.get<{ id: number }>(
+            `SELECT id FROM tasks WHERE event_id = ? AND labels_json LIKE '%auto:post-event-review%' LIMIT 1`,
+            [ev.id],
+          );
+          if (existingReview) continue;
+
+          plannedActions.push(`Etkinlik sonrası değerlendirme görevi oluştur -> ${ev.title} (${ev.event_date})`);
+          if (!isDryRun) {
+            const coords = await getActiveUnitCoordinatorIds(client, ev.unit_id ? Number(ev.unit_id) : null);
+            const assigneeId = coords[0] || Number(ev.created_by);
+            const reviewCode = `EV-${ev.id}-REV`;
+            const insertTask = await client.run(
+              `INSERT OR IGNORE INTO tasks
+               (code, title, description, status, priority, unit_id, event_name, event_id, creator_id, assignee_id, due_date, labels_json)
+               VALUES (?, ?, ?, 'planned', 'normal', ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                reviewCode,
+                `Etkinlik Sonrası Değerlendirme ve Raporlama: ${ev.title}`,
+                `${ev.title} (${ev.event_date}) etkinliği için katılım özeti, geri bildirim anketi ve erişilebilirlik değerlendirme raporu hazırlanması.`,
+                ev.unit_id,
+                ev.title,
+                ev.id,
+                ev.created_by,
+                assigneeId,
+                plusFiveDaysIso,
+                JSON.stringify(['auto:post-event-review', 'etkinlik-degerlendirme']),
+              ],
+            );
+            if (insertTask.changes > 0) {
+              recordsAffected++;
+              await sendAutoNotification({
+                userId: assigneeId,
+                title: `Etkinlik Değerlendirme Görevi Açıldı: ${ev.title}`,
+                message: `${ev.title} etkinliği tamamlandığı için değerlendirme ve raporlama görevi (${reviewCode}, termin: ${plusFiveDaysIso}) oluşturuldu.`,
+                linkPath: '/tasks',
+                dedupeKey: `auto:post-event-review:${ev.id}:u${assigneeId}`,
+              });
+            }
+          }
+        }
+        summary = isDryRun
+          ? `[Dry-Run] ${recordsScanned} geçmiş etkinlik tarandı, ${plannedActions.length} değerlendirme görevi planlandı.`
+          : `${recordsScanned} geçmiş etkinlik tarandı, ${recordsAffected} değerlendirme/raporlama görevi oluşturuldu.`;
         break;
       }
 
@@ -404,24 +707,21 @@ export async function executeAutomationRule(
             if (!ackSet.has(Number(u.id))) {
               plannedActions.push(`Duyuru onay hatırlatması -> ${u.full_name} (${ann.title})`);
               if (!isDryRun) {
-                await client.run(
-                  'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-                  [
-                    u.id,
-                    'automation',
-                    `Okundu Onayı Bekleyen Duyuru`,
-                    `"${ann.title}" duyurusu için okundu onayınız beklenmektedir.`,
-                    '/announcements',
-                  ],
-                );
-                recordsAffected++;
+                const sent = await sendAutoNotification({
+                  userId: Number(u.id),
+                  title: 'Okundu Onayı Bekleyen Duyuru',
+                  message: `"${ann.title}" duyurusu için okundu onayınız beklenmektedir.`,
+                  linkPath: '/announcements',
+                  dedupeKey: `auto:ann-ack:${ann.id}:u${u.id}:${todayIso}`,
+                });
+                if (sent) recordsAffected++;
               }
             }
           }
         }
         summary = isDryRun
           ? `[Dry-Run] ${mandatory.length} zorunlu duyuru tarandı, ${plannedActions.length} onay hatırlatması hesaplandı.`
-          : `${mandatory.length} zorunlu duyuru için ${recordsAffected} hatırlatma gönderildi.`;
+          : `${mandatory.length} zorunlu duyuru için ${recordsAffected} tekilleştirilmiş hatırlatma gönderildi.`;
         break;
       }
 
@@ -437,17 +737,14 @@ export async function executeAutomationRule(
               "SELECT id FROM users WHERE is_active = 1 AND global_role IN ('general_artistic_director', 'secretary_general')",
             );
             for (const ex of execs) {
-              await client.run(
-                'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-                [
-                  ex.id,
-                  'automation',
-                  'Dış Entegrasyon Eşitleme Uyarısı',
-                  `${failedSyncs.length} adet başarısız veri eşitleme kaydı Ayarlar & Kontrol Merkezi üzerinden inceleme bekliyor.`,
-                  '/settings',
-                ],
-              );
-              recordsAffected++;
+              const sent = await sendAutoNotification({
+                userId: Number(ex.id),
+                title: 'Dış Entegrasyon Eşitleme Uyarısı',
+                message: `${failedSyncs.length} adet başarısız veri eşitleme kaydı Ayarlar & Kontrol Merkezi üzerinden inceleme bekliyor.`,
+                linkPath: '/settings',
+                dedupeKey: `auto:sync-audit:${todayIso}:u${ex.id}`,
+              });
+              if (sent) recordsAffected++;
             }
           }
         }
@@ -460,7 +757,7 @@ export async function executeAutomationRule(
       }
 
       default: {
-        // Custom user-created automation rule: create targeted notification or Connect message
+        // Custom user-created automation rule: create deduplicated targeted notification
         const targetUsers = rule.unitId
           ? await client.query<{ id: number; full_name: string }>(
               `SELECT DISTINCT u.id, u.full_name FROM users u
@@ -478,11 +775,14 @@ export async function executeAutomationRule(
         for (const u of targetUsers) {
           plannedActions.push(`Özel aksiyon (${rule.actionType}) -> ${u.full_name}`);
           if (!isDryRun) {
-            await client.run(
-              'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-              [u.id, 'automation', rule.name, messageText, '/automation'],
-            );
-            recordsAffected++;
+            const sent = await sendAutoNotification({
+              userId: Number(u.id),
+              title: rule.name,
+              message: messageText,
+              linkPath: '/automation',
+              dedupeKey: `auto:custom:${rule.id}:u${u.id}:${todayIso}`,
+            });
+            if (sent) recordsAffected++;
           }
         }
         summary = isDryRun

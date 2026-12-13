@@ -1,35 +1,27 @@
-# Hostinger Üretim Dağıtımı & MySQL Canlıya Geçiş Rehberi (`v2.5.0`)
+# Hostinger Üretim Dağıtımı, Cron, Yedekleme & MySQL Canlıya Geçiş Rehberi (`v3.4.0`)
 
-Bu rehber, **ÇMP Core** (`https://app.cagdasmuzik.com`) uygulamasının **100% asenkron `mysql2/promise` (`dbClient`)** mimarisiyle Hostinger üzerinde güvenli şekilde yayına alınması için hazırlanmıştır.
+Bu rehber, **CMP OS / ÇMP Core (`v3.4.0`)** (`https://app.cagdasmuzik.com`) uygulamasının **%100 asenkron `mysql2/promise` (`dbClient`)** mimarisiyle Hostinger üretim ortamında güvenli şekilde yayına alınması, yedeklenmesi ve zamanlanmış görevlerinin (Cron) çalıştırılması için hazırlanmıştır.
 
 ---
 
-## 1. Kritik Barındırma Mimarisi Notu (`PHP 8.2.36` vs Node.js Çalışma Ortamı)
+## 1. Barındırma Mimarisi (Hostinger Node.js Web App / VPS)
 
-Alan adınız (`app.cagdasmuzik.com`) şu anda `X-Powered-By: PHP/8.2.36` yanıtı veriyorsa, alt alan adı şu an **standart PHP web barındırma (LiteSpeed/Apache PHP)** profiline bağlıdır. **ÇMP Core bir Express + Node.js + Vite full-stack uygulamasıdır**; doğrudan PHP-only bir `public_html` dizininde çalıştırılamaz.
+**CMP OS**, Express 4 + Node.js + Vite full-stack uygulamasıdır; standart PHP-only `public_html` dizininde çalıştırılamaz.
 
-Hostinger üzerinde doğru çalıştırma seçenekleri:
-1. **Hostinger Node.js Web App (Önerilen — hPanel):** hPanel → **Websites → Add Website / Node.js Web App** akışından GitHub deposunu (`https://github.com/FurinaDev/cmpcore`) bağlayın ve `app.cagdasmuzik.com` alt alan adını bu Node.js uygulamasına yönlendirin (Node.js **20 LTS** veya **22 LTS** seçin).
+1. **Hostinger Node.js Web App (hPanel):**
+   - Node.js **20 LTS** veya **22 LTS** seçin.
    - **Build komutu:** `npm ci && npm run build`
    - **Start komutu:** `npm run start` (`node --import tsx server.ts`, `0.0.0.0:${PORT}` dinler)
-2. **Hostinger VPS / Cloud Reverse Proxy:** Node.js 22 LTS + `systemd` veya `pm2` ile `PORT=3000` üzerinde `npm run start` çalıştırıp Nginx/OpenLiteSpeed reverse proxy ile `https://app.cagdasmuzik.com` HTTPS trafiğini `127.0.0.1:3000` adresine yönlendirin.
+2. **Hostinger VPS / Cloud Reverse Proxy:**
+   - `systemd` veya `pm2` ile `PORT=3000` üzerinde `npm run start` çalıştırın; HTTPS (`https://app.cagdasmuzik.com`) trafiğini Nginx/OpenLiteSpeed üzerinden `127.0.0.1:3000` adresine yönlendirin.
 
 ---
 
-## 2. Hostinger MySQL Yapılandırması & Güvenlik
+## 2. Üretim Ortam Değişkenleri Denetimi (`src/server/config/envAudit.ts`)
 
-1. **Veritabanı Sunucu Adresi (`DB_HOST`):**
-   - Uygulama **aynı Hostinger sunucusunda** çalışıyorsa `DB_HOST=127.0.0.1` (veya `localhost`) kullanın.
-   - Uygulama **farklı bir sunucudan / VPS'ten** bağlanıyorsa hPanel → **Databases → Remote MySQL** bölümünden sunucu IP adresinizi izinli listeye ekleyin ve hPanel'de gösterilen harici ana bilgisayar adını (`srvXXXX.hstgr.io`) kullanın; gerekirse `DB_SSL=true` açın.
-2. **Parola & Gizli Anahtar Güvenliği:**
-   - Gerçek `DB_PASSWORD`, `ENCRYPTION_KEY`, `SESSION_SECRET` ve `CRON_SECRET` değerlerini **yalnızca Hostinger ortam değişkenleri paneline** veya sunucudaki `.env` dosyasına girin; **asla GitHub reposuna commit etmeyin**.
-   - Eğer bir veritabanı parolası sohbet/e-posta veya geçici bir ortamda paylaşıldıysa **canlıya geçmeden önce hPanel → Databases → Change Password ekranından parolayı derhal yenileyin**.
-   - `ENCRYPTION_KEY` ve `SESSION_SECRET` için her biri en az 64 hex karakterlik kriptografik anahtar üretin:
-     ```bash
-     openssl rand -hex 32
-     ```
+Tüm gizli değerler **yalnızca Hostinger ortam değişkenleri panelinden veya sunucudaki `.env` dosyasından** girilmelidir; asla GitHub deposuna eklenmez ve API yanıtlarında düz metin olarak döndürülmez (`GET /api/settings/overview` yalnızca `configured: boolean` bilgisini döner).
 
-### Örnek Üretim `.env` Şablonu (Gerçek Değerleri Hostinger Panelinden Girin)
+### Zorunlu Üretim Değişkenleri
 ```env
 NODE_ENV=production
 PORT=3000
@@ -40,46 +32,61 @@ DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_NAME=u000000000_cmpcore
 DB_USER=u000000000_cmpuser
-DB_PASSWORD=<HOSTINGER_HPANEL_YENI_GUCLU_PAROLA>
+DB_PASSWORD=<HOSTINGER_HPANEL_GUCLU_PAROLA>
 DB_SSL=false
 DB_CONNECTION_LIMIT=5
 
-ENCRYPTION_KEY=<64_HEX_KARAKTER_AES_ANAHTARI>
-SESSION_SECRET=<64_HEX_KARAKTER_OTURUM_ANAHTARI>
+ENCRYPTION_KEY=<64_HEX_KARAKTER_openssl_rand_hex_32>
+SESSION_SECRET=<64_HEX_KARAKTER_openssl_rand_hex_32>
 CRON_SECRET=<RASTGELE_UZUN_CRON_ANAHTARI>
 CMP_UPLOAD_DIR=/home/u000000000/cmpcore_uploads
+```
 
-# İsteğe bağlı harici servisler (boş bırakıldığında güvenli/dürüst şekilde devre dışı kalır)
-GEMINI_API_KEY=
+### İsteğe Bağlı Harici Servisler (Yokken Dürüst & Güvenli Devre Dışı)
+```env
+# Google OAuth (Sign-In ve Workspace bağlantısı ayrıştırılmıştır)
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GOOGLE_CALLBACK_URL=https://app.cagdasmuzik.com/api/auth/google/callback
-MAIL_IMAP_HOST=
+GOOGLE_WORKSPACE_CALLBACK_URL=https://app.cagdasmuzik.com/api/google-workspace/callback
+
+# Hostinger Mail (Birincil Kurumsal E-posta Altyapısı — SMTP / IMAP)
+MAIL_IMAP_HOST=imap.hostinger.com
 MAIL_IMAP_PORT=993
-MAIL_SMTP_HOST=
+MAIL_SMTP_HOST=smtp.hostinger.com
 MAIL_SMTP_PORT=465
 MAIL_USER=
 MAIL_PASS=
+
+# CMP Intelligence (Sunucu taraflı Gemini 4)
+GEMINI_API_KEY=
 ```
 
-> **Katı Üretim Koruması (`src/server/database/config.ts`):** `NODE_ENV=production` durumunda `DB_DIALECT=mysql` olmadan veya eksik MySQL bilgisiyle başlatma bilinçli olarak durdurulur; sessiz SQLite geri dönüşü kesinlikle yapılmaz ve üretim modunda `better-sqlite3` yerel ikilisi hiç yüklenmez.
+### Google Cloud Console Üretim Yetkili Yönlendirme Adresleri (Redirect URIs)
+Google OAuth etkinleştirileceğinde Google Cloud Console → **Credentials → OAuth 2.0 Client** altında yalnızca şu iki üretim callback URL'si tanımlanmalıdır:
+- **Oturum Açma (Sign-In):** `https://app.cagdasmuzik.com/api/auth/google/callback`
+- **Google Workspace (Takvim/Drive/Docs/Meet):** `https://app.cagdasmuzik.com/api/google-workspace/callback`
+
+> **Katı Üretim Koruması (`src/server/database/config.ts`):** `NODE_ENV=production` ortamında `DB_DIALECT=mysql` olmadan veya eksik MySQL bilgisiyle başlatma bilinçli olarak durdurulur; sessiz SQLite geri dönüşü kesinlikle yapılmaz.
 
 ---
 
-## 3. Adım Adım Canlıya Geçiş & Migrasyon Prosedürü
+## 3. Adım Adım Canlıya Geçiş & Migrasyon (`001`–`013`)
 
 ```bash
 # 1. Bağımlılıkları kurun
 npm ci
 
-# 2. (Mevcut veritabanında veri varsa) Migrasyon öncesi yedek alın:
-mysqldump -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" -p "$DB_NAME" > backup_pre_v250_$(date +%Y%m%d_%H%M%S).sql
+# 2. (Mevcut veritabanında veri varsa) Migrasyon öncesi tutarlı yedek alın:
+mysqldump --single-transaction --routines --triggers --default-character-set=utf8mb4 \
+  -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" -p "$DB_NAME" \
+  > "backup_pre_v340_$(date +%Y%m%d_%H%M%S).sql"
 
-# 3. 001..004 MySQL migrasyonlarını uygulayın ve doğrulayın
+# 3. 001..013 MySQL migrasyonlarını uygulayın ve doğrulayın
 npm run db:migrate
-npm run db:verify-mysql   # Tüm 97 uygulama tablosu + schema_migrations, InnoDB/utf8mb4 ve Türkçe karakter rollback testi
+npm run db:verify-mysql   # 001-013 şema, InnoDB/utf8mb4, indeksler, foreign key ve Türkçe karakter rollback testi
 
-# 4. (İsteğe bağlı) Canlı MySQL entegrasyon testini çalıştırın
+# 4. Canlı MySQL entegrasyon testini çalıştırın
 TEST_MYSQL_URL="mysql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT:-3306}/${DB_NAME}" npm test
 
 # 5. Ön yüz üretim paketini derleyin ve sunucuyu başlatın
@@ -87,27 +94,47 @@ npm run build
 npm run start
 ```
 
-### Canlı Sağlık Kontrolü
-- `GET https://app.cagdasmuzik.com/api/health` → `{ "ok": true, "database": { "dialect": "mysql", "ready": true, ... } }` döndürmelidir.
-- İlk açılışta Genel Sanat Yönetmeni hesabını **İlk Kurulum** akışı üzerinden oluşturun.
+### Canlı Sağlık Kontrolleri
+- `GET https://app.cagdasmuzik.com/api/health` → `{ "ok": true, "version": "3.4.0", "database": { "dialect": "mysql", "ready": true } }`
+- `GET https://app.cagdasmuzik.com/api/automation/health` (Yönetici oturumuyla) → Cron son çalışma zamanı, 24 saatlik başarı/hata istatistiği ve aktif kilit durumu.
 
 ---
 
-## 4. Yedekleme & Geri Dönüş (Rollback) Planı
+## 4. Hostinger Cron Jobs (15 Dakikalık Otomasyon Zamanlayıcısı)
 
-- MySQL'de DDL (`CREATE TABLE` / `ALTER TABLE`) ifadeleri örtük commit yaptığı için **her canlı migrasyon öncesi `mysqldump` veya Hostinger hPanel → Databases → Backups yedeği zorunludur**.
-- `runMysqlMigrations` (`001`–`004`), `CREATE TABLE IF NOT EXISTS` ve `INFORMATION_SCHEMA.COLUMNS` kolon varlık kontrolü ile **%100 idempotent** tasarlanmıştır; yarıda kesilen bir migrasyon güvenle yeniden çalıştırılabilir.
-- Bir sürüm geri dönüşü gerekirse:
-  1. Node.js uygulamasını durdurun.
-  2. Migrasyon öncesi alınan `.sql` yedeğini geri yükleyin: `mysql -h "$DB_HOST" -u "$DB_USER" -p "$DB_NAME" < backup_pre_v250_....sql`.
-  3. Önceki Git etiketine/commit'ine dönüp `npm ci && npm run build && npm run start` çalıştırın.
+Hostinger hPanel → **Advanced → Cron Jobs** ekranında her 15 dakikada bir (`*/15 * * * *`, `Europe/Istanbul`) çalışacak şekilde:
 
----
-
-## 5. Hostinger Cron Jobs (Otomasyon Merkezi)
-
-Hostinger hPanel → **Advanced → Cron Jobs** ekranında her 5 dakikada bir çalışacak şekilde:
 ```bash
-cd /home/u000000000/domains/app.cagdasmuzik.com/cmpcore && npm run cron:run
+*/15 * * * * cd /home/u000000000/domains/app.cagdasmuzik.com/cmpcore && /usr/bin/env npm run cron:run >> /home/u000000000/logs/cmp_cron.log 2>&1
 ```
-Alternatif olarak dış zamanlayıcı ile `POST https://app.cagdasmuzik.com/api/automation/cron/tick` ucuna `X-Cron-Secret: <CRON_SECRET>` başlığı gönderilebilir. `automation_job_locks` tablosu eşzamanlı çakışmaları engeller.
+
+Alternatif HTTP tetikleme (dış zamanlayıcı ile):
+```bash
+curl -fsS -X POST https://app.cagdasmuzik.com/api/automation/cron/tick \
+  -H "X-Cron-Secret: $CRON_SECRET"
+```
+
+- `automation_job_locks` tablosu eşzamanlı üst üste çalışma (overlap) riskini önler.
+- Tüm bildirimler `dedupe_key` ile tekilleştirilir ve `Europe/Istanbul` sessiz saat politikasına uyar.
+
+---
+
+## 5. Yedekleme, Geri Yükleme (Backup / Restore) & Felaket Kurtarma
+
+- **Plan ve Yerel Yedekleme Aracı (`scripts/db-backup.ts`):**
+  ```bash
+  # Yerel SQLite yedeği (SHA-256 doğrulamalı)
+  npm run db:backup
+
+  # Üretim MySQL için güvenli mysqldump / geri yükleme planını yazdır (parola sızdırmaz)
+  npm run db:backup -- --mysql-plan
+  ```
+- **Otomatik Günlük MySQL Yedeği (Önerilen Cron — her gece 03:30):**
+  ```bash
+  30 3 * * * mysqldump --single-transaction --routines --triggers --default-character-set=utf8mb4 -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASSWORD" "$DB_NAME" | gzip > /home/u000000000/backups/cmp_$(date +\%Y\%m\%d).sql.gz
+  ```
+- **Geri Dönüş (Rollback) Prosedürü:**
+  1. Node.js uygulamasını durdurun.
+  2. İlgili yedeği geri yükleyin: `gunzip -c cmp_YYYYMMDD.sql.gz | mysql -h "$DB_HOST" -u "$DB_USER" -p "$DB_NAME"` (veya sıkıştırılmamış `.sql` için `mysql ... < backup.sql`).
+  3. Uygulama sürümünü önceki Git etiketine çekip `npm ci && npm run build && npm run start` ile başlatın.
+  4. `GET /api/health` ve `npm run db:status` ile doğrulayın.

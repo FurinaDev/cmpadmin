@@ -28,6 +28,8 @@ import {
   GLOBAL_ROLE_LABELS,
   type AccountStatus,
   type DelegatedPermissionKey,
+  type ExecutiveBoardChairpersonSource,
+  type ExecutiveBoardRosterMember,
   type GlobalRole,
   type UnitRecord,
   type UserSummary,
@@ -35,6 +37,7 @@ import {
 import { formatWhatsAppUrl, sanitizeLinkedinUrl } from '../domain/tasks.ts';
 import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
 import { ConfirmationDialog, RoleBadge, UserAvatar } from './ui/CmpUi.tsx';
+import { VisualOrgMap } from './VisualOrgMap.tsx';
 
 interface GovernanceWorkspaceProps {
   currentUser: UserSummary;
@@ -92,11 +95,13 @@ export function GovernanceWorkspace({
 
   // Slide-over & modal state
   const [unitDrawerId, setUnitDrawerId] = useState<number | null>(null);
+  const [boardDrawerOpen, setBoardDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserSummary | null>(null);
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [createUnitOpen, setCreateUnitOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [showOrgMap, setShowOrgMap] = useState(false);
 
   // Feedback
   const [notice, setNotice] = useState<string | null>(null);
@@ -147,8 +152,37 @@ export function GovernanceWorkspace({
   const [newUnitEmail, setNewUnitEmail] = useState('');
   const [newUnitDesc, setNewUnitDesc] = useState('');
 
-  // History data
+  // History data & Stage 1A Executive Board roster state
   const [history, setHistory] = useState<any[]>([]);
+  const [boardRoster, setBoardRoster] = useState<{
+    chair: { id: number; fullName: string; title: string; globalRole: GlobalRole; source: ExecutiveBoardChairpersonSource; assignedAt: string | null } | null;
+    chairSource: ExecutiveBoardChairpersonSource;
+    members: ExecutiveBoardRosterMember[];
+    appointedMembers: Array<{ userId: number; fullName: string; title: string; seatTitle: string; appointedAt: string; notes: string }>;
+    canManageBoard: boolean;
+    history: Array<{ id: number; userId: number; userName: string; action: string; performedByName: string; notes: string; createdAt: string }>;
+  } | null>(null);
+  const [boardMemberCandidate, setBoardMemberCandidate] = useState('');
+  const [boardSeatTitle, setBoardSeatTitle] = useState('Yürütme Kurulu Üyesi');
+  const [boardChairCandidate, setBoardChairCandidate] = useState('');
+  const [savingBoard, setSavingBoard] = useState(false);
+
+  const loadExecutiveBoard = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        chair: { id: number; fullName: string; title: string; globalRole: GlobalRole; source: ExecutiveBoardChairpersonSource; assignedAt: string | null } | null;
+        chairSource: ExecutiveBoardChairpersonSource;
+        members: ExecutiveBoardRosterMember[];
+        appointedMembers: Array<{ userId: number; fullName: string; title: string; seatTitle: string; appointedAt: string; notes: string }>;
+        canManageBoard: boolean;
+        history: Array<{ id: number; userId: number; userName: string; action: string; performedByName: string; notes: string; createdAt: string }>;
+      }>('/executive-board');
+      setBoardRoster(res);
+      setBoardChairCandidate(res.chair ? String(res.chair.id) : '');
+    } catch {
+      // keep fallback derived roster
+    }
+  }, []);
 
   const loadManagedUsers = useCallback(async () => {
     try {
@@ -163,6 +197,10 @@ export function GovernanceWorkspace({
   useEffect(() => {
     void loadManagedUsers();
   }, [loadManagedUsers]);
+
+  useEffect(() => {
+    void loadExecutiveBoard();
+  }, [loadExecutiveBoard]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -219,22 +257,33 @@ export function GovernanceWorkspace({
   const activeUnits = useMemo(() => units.filter((u) => u.isActive), [units]);
   const passiveUnits = useMemo(() => units.filter((u) => !u.isActive), [units]);
 
-  // Governance body member sets
+  // Governance body member sets (natural + independent appointed Executive Board members)
   const coordinatorUserIds = useMemo(
     () => new Set(activeUnits.map((u) => u.coordinator?.userId).filter((id): id is number => Boolean(id))),
     [activeUnits],
   );
 
+  const executiveBoardUserIds = useMemo(() => {
+    if (boardRoster?.members?.length) {
+      return new Set(boardRoster.members.map((m) => m.userId));
+    }
+    return new Set(
+      managedUsers
+        .filter(
+          (u) =>
+            u.isActive &&
+            (u.isExecutiveBoardMember ||
+              u.globalRole === 'general_artistic_director' ||
+              u.globalRole === 'secretary_general' ||
+              coordinatorUserIds.has(u.id)),
+        )
+        .map((u) => u.id),
+    );
+  }, [boardRoster, managedUsers, coordinatorUserIds]);
+
   const executiveBoardMembers = useMemo(
-    () =>
-      managedUsers.filter(
-        (u) =>
-          u.isActive &&
-          (u.globalRole === 'general_artistic_director' ||
-            u.globalRole === 'secretary_general' ||
-            coordinatorUserIds.has(u.id)),
-      ),
-    [managedUsers, coordinatorUserIds],
+    () => managedUsers.filter((u) => u.isActive && executiveBoardUserIds.has(u.id)),
+    [managedUsers, executiveBoardUserIds],
   );
 
   const advisoryBoardMembers = useMemo(
@@ -246,11 +295,7 @@ export function GovernanceWorkspace({
     const q = searchQuery.trim().toLowerCase();
     return managedUsers.filter((u) => {
       if (directoryFilter.kind === 'executive_board') {
-        const isBoard =
-          u.globalRole === 'general_artistic_director' ||
-          u.globalRole === 'secretary_general' ||
-          coordinatorUserIds.has(u.id);
-        if (!isBoard) return false;
+        if (!executiveBoardUserIds.has(u.id)) return false;
       } else if (directoryFilter.kind === 'advisory_board') {
         if (u.globalRole !== 'advisory_board') return false;
       } else if (directoryFilter.kind === 'unit') {
@@ -270,7 +315,7 @@ export function GovernanceWorkspace({
         (GLOBAL_ROLE_LABELS[u.globalRole] || '').toLowerCase().includes(q)
       );
     });
-  }, [managedUsers, directoryFilter, searchQuery, coordinatorUserIds, units]);
+  }, [managedUsers, directoryFilter, searchQuery, executiveBoardUserIds, units]);
 
   const canModifyTarget = (target: UserSummary) => {
     if (!canManageUsers) return false;
@@ -507,9 +552,66 @@ export function GovernanceWorkspace({
         body: { userId: coordCandidate ? Number(coordCandidate) : null },
       });
       setNotice('Koordinatör güncellendi.');
-      await Promise.all([onRefreshCore(), loadManagedUsers()]);
+      await Promise.all([onRefreshCore(), loadManagedUsers(), loadExecutiveBoard()]);
     } catch (err: any) {
       setError(err?.message || 'Koordinatör atanamadı.');
+    }
+  };
+
+  // Stage 1A: Executive Board independent member & assignable chairperson mutations
+  const handleAddBoardMember = async () => {
+    if (!boardMemberCandidate) return;
+    setError(null);
+    setSavingBoard(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/executive-board/members', {
+        method: 'POST',
+        body: {
+          userId: Number(boardMemberCandidate),
+          seatTitle: boardSeatTitle.trim() || 'Yürütme Kurulu Üyesi',
+        },
+      });
+      setNotice(res.message);
+      setBoardMemberCandidate('');
+      setBoardSeatTitle('Yürütme Kurulu Üyesi');
+      await Promise.all([loadExecutiveBoard(), loadManagedUsers(), onRefreshCore()]);
+    } catch (err: any) {
+      setError(err?.message || 'Yürütme Kurulu üyesi eklenemedi.');
+    } finally {
+      setSavingBoard(false);
+    }
+  };
+
+  const handleRemoveBoardMember = async (userId: number) => {
+    setError(null);
+    setSavingBoard(true);
+    try {
+      const res = await apiRequest<{ message: string }>(`/executive-board/members/${userId}`, {
+        method: 'DELETE',
+      });
+      setNotice(res.message);
+      await Promise.all([loadExecutiveBoard(), loadManagedUsers(), onRefreshCore()]);
+    } catch (err: any) {
+      setError(err?.message || 'Yürütme Kurulu üyesi çıkarılamadı.');
+    } finally {
+      setSavingBoard(false);
+    }
+  };
+
+  const handleSaveBoardChair = async (resetToDefault = false) => {
+    setError(null);
+    setSavingBoard(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/executive-board/chair', {
+        method: 'PUT',
+        body: { userId: resetToDefault ? null : boardChairCandidate ? Number(boardChairCandidate) : null },
+      });
+      setNotice(res.message);
+      await Promise.all([loadExecutiveBoard(), loadManagedUsers(), onRefreshCore()]);
+    } catch (err: any) {
+      setError(err?.message || 'Yürütme Kurulu başkanı güncellenemedi.');
+    } finally {
+      setSavingBoard(false);
     }
   };
 
@@ -618,6 +720,17 @@ export function GovernanceWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">Ekip</h1>
+          <button
+            type="button"
+            onClick={() => setShowOrgMap((v) => !v)}
+            className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              showOrgMap
+                ? 'bg-[#004AC6] text-white'
+                : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {showOrgMap ? 'Organizasyon Haritasını Gizle' : 'Görsel Organizasyon Haritası'}
+          </button>
           <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {managedUsers.filter((u) => u.isActive).length} aktif üye · {activeUnits.length} birim
           </span>
@@ -676,6 +789,8 @@ export function GovernanceWorkspace({
         </div>
       </div>
 
+      {showOrgMap && <VisualOrgMap />}
+
       {notice && (
         <div className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2 cmp-enter">
           <span>{notice}</span>
@@ -697,37 +812,70 @@ export function GovernanceWorkspace({
       <section className="space-y-2.5">
         {/* Top Compact Row: Executive Board + Independent Advisory Board */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() =>
-              setDirectoryFilter((prev) =>
-                prev.kind === 'executive_board' ? { kind: 'all' } : { kind: 'executive_board' },
-              )
-            }
-            className={`text-left rounded-xl p-3 border transition-all flex items-center justify-between gap-3 cursor-pointer cmp-card-lift ${
+          <div
+            className={`rounded-xl p-3 border transition-all flex items-center justify-between gap-2.5 cmp-card-lift ${
               directoryFilter.kind === 'executive_board'
                 ? 'bg-[#004AC6]/[0.06] border-[#004AC6] dark:bg-blue-950/40 dark:border-blue-500'
                 : 'bg-white dark:bg-[#111827] border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setDirectoryFilter((prev) =>
+                  prev.kind === 'executive_board' ? { kind: 'all' } : { kind: 'executive_board' },
+                )
+              }
+              className="text-left min-w-0 flex-1 cursor-pointer"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
                 <Shield className="w-4 h-4 text-[#004AC6] shrink-0" />
                 <span className="text-xs font-bold text-slate-900 dark:text-white">Yürütme Kurulu</span>
                 <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                  {executiveBoardMembers.length} üye
+                  {boardRoster?.members.length ?? executiveBoardMembers.length} üye
                 </span>
+                {boardRoster?.chair && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    · Başkan: <strong className="font-semibold text-slate-700 dark:text-slate-200">{boardRoster.chair.fullName}</strong>
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
-                {executiveBoardMembers.length > 0
-                  ? executiveBoardMembers.map((m) => m.fullName).join(', ')
-                  : 'Genel Sanat Yönetmeni, Genel Sekreter ve Koordinatörler'}
+                {boardRoster?.members.length
+                  ? boardRoster.members.map((m) => m.fullName).join(', ')
+                  : executiveBoardMembers.length > 0
+                    ? executiveBoardMembers.map((m) => m.fullName).join(', ')
+                    : 'Koordinatörler, Atanmış Kurul Üyeleri, Genel Sekreter ve GSY'}
               </p>
+            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setDirectoryFilter((prev) =>
+                    prev.kind === 'executive_board' ? { kind: 'all' } : { kind: 'executive_board' },
+                  )
+                }
+                className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer px-1"
+              >
+                {directoryFilter.kind === 'executive_board' ? 'Seçili' : 'Listele'}
+              </button>
+              {boardRoster?.canManageBoard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBoardDrawerOpen(true);
+                    setError(null);
+                  }}
+                  title="Yürütme Kurulu üyelik ve başkanlık yönetimi"
+                  aria-label="Yürütme Kurulu ayarları"
+                  className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
-            <span className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 shrink-0">
-              {directoryFilter.kind === 'executive_board' ? 'Seçili' : 'Listele'}
-            </span>
-          </button>
+          </div>
 
           <button
             type="button"
@@ -1001,7 +1149,17 @@ export function GovernanceWorkspace({
                           Arşiv
                         </span>
                       )}
-                      {userUnits.slice(0, 3).map((u) => {
+                      {person.isBoardChair && (
+                        <span className="text-[10.5px] font-semibold text-[#004AC6] dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-1.5 py-0.5 rounded-md">
+                          YK Başkanı
+                        </span>
+                      )}
+                      {!person.isBoardChair && person.isAppointedBoardMember && !isCoord && (
+                        <span className="text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-md">
+                          {person.boardSeatTitle || 'YK Üyesi'}
+                        </span>
+                      )}
+                      {userUnits.slice(0, 4).map((u) => {
                         const roleTag =
                           u.coordinator?.userId === person.id
                             ? ' (K)'
@@ -1312,6 +1470,224 @@ export function GovernanceWorkspace({
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Birimi Sil
                     </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* ===================================================================== */}
+      {/* STAGE 1A: EXECUTIVE BOARD MEMBERSHIP & CHAIRPERSON DRAWER (z-[60])    */}
+      {/* ===================================================================== */}
+      {boardDrawerOpen &&
+        boardRoster &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs flex justify-end"
+            onClick={() => setBoardDrawerOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Yürütme Kurulu Üyelik ve Başkanlık Yönetimi"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg h-full bg-white dark:bg-[#0F172A] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col cmp-drawer-right"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                    Yürütme Kurulu Yönetimi
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    Atanabilir başkanlık, doğal üyeler ve koordinatör olmayan kurul üyeleri
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBoardDrawerOpen(false)}
+                  aria-label="Yürütme Kurulu panelini kapat"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                {/* 1. Assignable Chairperson */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="eb-chair-select" className="font-semibold text-slate-800 dark:text-slate-200">
+                      Yürütme Kurulu Başkanı
+                    </label>
+                    <span className="text-[11px] text-slate-500">
+                      {boardRoster.chairSource === 'assigned'
+                        ? 'Özel olarak atandı'
+                        : 'Varsayılan: Genel Sekreter'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <select
+                      id="eb-chair-select"
+                      value={boardChairCandidate}
+                      onChange={(e) => setBoardChairCandidate(e.target.value)}
+                      className="flex-1 min-w-0 w-full h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white truncate"
+                    >
+                      <option value="">Varsayılan (Genel Sekreter)</option>
+                      {boardRoster.members.map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.fullName}
+                          {m.isChair ? ' (Aktif Başkan)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={savingBoard}
+                      onClick={() => void handleSaveBoardChair(false)}
+                      className="h-9 px-3.5 shrink-0 rounded-xl bg-[#004AC6] hover:bg-[#003DA5] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Kaydet
+                    </button>
+                  </div>
+                  {boardRoster.chairSource === 'assigned' && (
+                    <button
+                      type="button"
+                      disabled={savingBoard}
+                      onClick={() => void handleSaveBoardChair(true)}
+                      className="text-[11px] font-medium text-[#004AC6] dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Varsayılan Genel Sekreter başkanlığına dön
+                    </button>
+                  )}
+                </div>
+
+                {/* 2. Independent (Non-Coordinator) Executive Board Members */}
+                <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <span className="block font-semibold text-slate-800 dark:text-slate-200">
+                      Koordinatör Olmayan Kurul Üyeleri ({boardRoster.appointedMembers.length})
+                    </span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Birim koordinatörü olmayan aktif iç üyeler bağımsız Yürütme Kurulu üyesi olarak atanabilir.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-3">
+                    <select
+                      aria-label="Yürütme Kurulu üyesi seç"
+                      value={boardMemberCandidate}
+                      onChange={(e) => setBoardMemberCandidate(e.target.value)}
+                      className="w-full min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    >
+                      <option value="">Kurul üyesi olarak eklenecek kişiyi seçin...</option>
+                      {managedUsers
+                        .filter(
+                          (u) =>
+                            u.isActive &&
+                            u.globalRole !== 'advisory_board' &&
+                            u.globalRole !== 'external_collaborator' &&
+                            !boardRoster.appointedMembers.some((a) => a.userId === u.id),
+                        )
+                        .map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.fullName} ({GLOBAL_ROLE_LABELS[u.globalRole]})
+                          </option>
+                        ))}
+                    </select>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="text"
+                        value={boardSeatTitle}
+                        onChange={(e) => setBoardSeatTitle(e.target.value)}
+                        placeholder="Kurul görevi / sıfatı (örn. Yürütme Kurulu Üyesi)"
+                        className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={!boardMemberCandidate || savingBoard}
+                        onClick={() => void handleAddBoardMember()}
+                        className="h-9 px-3.5 shrink-0 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        Üye Ekle
+                      </button>
+                    </div>
+                  </div>
+
+                  {boardRoster.appointedMembers.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 italic">
+                      Henüz koordinatör olmayan bağımsız Yürütme Kurulu üyesi atanmadı.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {boardRoster.appointedMembers.map((m) => (
+                        <div key={m.userId} className="py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">{m.fullName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">{m.seatTitle}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingBoard}
+                            onClick={() => void handleRemoveBoardMember(m.userId)}
+                            className="text-[11px] text-rose-600 hover:underline shrink-0 cursor-pointer"
+                          >
+                            Çıkar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. Full Deduplicated Executive Board Roster */}
+                <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <span className="block font-semibold text-slate-800 dark:text-slate-200">
+                    Güncel Yürütme Kurulu Listesi ({boardRoster.members.length})
+                  </span>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {boardRoster.members.map((m) => (
+                      <div key={m.userId} className="py-2 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            {m.fullName}
+                            {m.isChair && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-[#004AC6] dark:text-blue-400">
+                                (Başkan)
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{m.boardRole}</p>
+                        </div>
+                        <span className="text-[10.5px] text-slate-400 shrink-0">
+                          {m.isNaturalMember ? 'Doğal Üye' : 'Atanmış Üye'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 4. Recent Board Governance History */}
+                {boardRoster.history.length > 0 && (
+                  <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800">
+                    <span className="block font-semibold text-slate-800 dark:text-slate-200">
+                      Son Kurul Üyelik / Başkanlık Kayıtları
+                    </span>
+                    <div className="space-y-1.5">
+                      {boardRoster.history.slice(0, 6).map((h) => (
+                        <div
+                          key={h.id}
+                          className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{h.userName}</span>
+                            <span className="text-[10px] text-slate-400 shrink-0">{formatIstanbulDate(h.createdAt, true)}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">{h.notes || h.action}</p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

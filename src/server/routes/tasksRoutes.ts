@@ -1,17 +1,21 @@
 import type { Router } from 'express';
 import { buildTaskCode } from '../../domain/tasks.ts';
 import {
+  canAccessMeeting,
   canAccessTask,
+  canAccessUnitWorkspace,
   canCreateTaskInUnit,
   canMutateTask,
   hasUnitPermission,
   isExecutive,
 } from '../../domain/authorization.ts';
-import { dbClient, writeAuditLogAsync } from '../db.ts';
+import { matchLegacyTaskProject } from '../../domain/relations.ts';
+import { createDedupedNotificationAsync, dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { safeJsonParse } from '../security.ts';
 import { requireAuth, requireInternalUser, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
+import { syncResolutionExecutionStatusAsync } from './boardVotingRoutes.ts';
 
 export function createTasksRouter(): Router {
   const router = createAsyncRouter();
@@ -19,7 +23,7 @@ export function createTasksRouter(): Router {
 
   router.get('/tasks', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
-    const { unitId, status, priority, assigneeId, q } = req.query;
+    const { unitId, status, priority, assigneeId, projectId, meetingId, eventId, q } = req.query;
     const clauses: string[] = [];
     const params: unknown[] = [];
 
@@ -39,17 +43,36 @@ export function createTasksRouter(): Router {
       clauses.push('t.assignee_id = ?');
       params.push(Number(assigneeId));
     }
+    if (projectId && projectId !== 'all') {
+      clauses.push('t.project_id = ?');
+      params.push(Number(projectId));
+    }
+    if (meetingId && meetingId !== 'all') {
+      clauses.push('t.meeting_id = ?');
+      params.push(Number(meetingId));
+    }
+    if (eventId && eventId !== 'all') {
+      clauses.push('t.event_id = ?');
+      params.push(Number(eventId));
+    }
     if (q && String(q).trim()) {
-      clauses.push('(t.title LIKE ? OR t.code LIKE ? OR t.project_name LIKE ? OR t.event_name LIKE ?)');
+      clauses.push(
+        '(t.title LIKE ? OR t.code LIKE ? OR t.project_name LIKE ? OR COALESCE(p.title, \'\') LIKE ? OR COALESCE(p.code, \'\') LIKE ? OR t.event_name LIKE ? OR COALESCE(ev.title, \'\') LIKE ?)',
+      );
       const like = `%${String(q).trim()}%`;
-      params.push(like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = await dbClient.query<any>(
       `SELECT t.id, t.code, t.title, t.description, t.status, t.priority,
               t.unit_id AS unitId, u.name AS unitName, u.slug AS unitSlug,
-              t.project_name AS projectName, t.event_name AS eventName,
+              t.project_id AS projectId, p.code AS projectCode, p.title AS projectTitle,
+              t.project_name AS projectName,
+              t.meeting_id AS meetingId, bm.title AS meetingTitle, bm.scheduled_at AS meetingScheduledAt,
+              t.event_id AS eventId, ev.title AS eventTitle, t.event_name AS eventName,
+              t.resolution_id AS resolutionId, br.ref_code AS resolutionRefCode,
+              COALESCE(t.due_date_locked, 0) AS dueDateLocked,
               t.creator_id AS creatorId, cu.full_name AS creatorName,
               t.assignee_id AS assigneeId, au.full_name AS assigneeName,
               t.start_date AS startDate, t.due_date AS dueDate, t.completed_at AS completedAt,
@@ -61,6 +84,10 @@ export function createTasksRouter(): Router {
               (SELECT COUNT(*) FROM task_comments cm WHERE cm.task_id = t.id) AS commentCount
        FROM tasks t
        LEFT JOIN units u ON u.id = t.unit_id
+       LEFT JOIN projects p ON p.id = t.project_id
+       LEFT JOIN board_meetings bm ON bm.id = t.meeting_id
+       LEFT JOIN events ev ON ev.id = t.event_id
+       LEFT JOIN board_resolutions br ON br.id = t.resolution_id
        JOIN users cu ON cu.id = t.creator_id
        LEFT JOIN users au ON au.id = t.assignee_id
        ${where}
@@ -82,6 +109,19 @@ export function createTasksRouter(): Router {
       .map((r) => ({
         ...r,
         id: Number(r.id),
+        projectId: r.projectId !== null && r.projectId !== undefined ? Number(r.projectId) : null,
+        projectCode: r.projectCode || null,
+        projectTitle: r.projectTitle || null,
+        projectName: r.projectTitle || r.projectName || '',
+        meetingId: r.meetingId !== null && r.meetingId !== undefined ? Number(r.meetingId) : null,
+        meetingTitle: r.meetingTitle || null,
+        meetingScheduledAt: r.meetingScheduledAt || null,
+        eventId: r.eventId !== null && r.eventId !== undefined ? Number(r.eventId) : null,
+        eventTitle: r.eventTitle || null,
+        eventName: r.eventTitle || r.eventName || '',
+        resolutionId: r.resolutionId !== null && r.resolutionId !== undefined ? Number(r.resolutionId) : null,
+        resolutionRefCode: r.resolutionRefCode || null,
+        dueDateLocked: Boolean(r.dueDateLocked),
         checklistCount: Number(r.checklistCount || 0),
         checklistDoneCount: Number(r.checklistDoneCount || 0),
         commentCount: Number(r.commentCount || 0),
@@ -92,12 +132,50 @@ export function createTasksRouter(): Router {
     res.json({ tasks: authorized });
   });
 
+  // Honest audit report of legacy text project_name records that were NOT auto-linked (ambiguous or unmatched)
+  router.get('/tasks/legacy-link-report', requireAuth, async (req: AuthedRequest, res) => {
+    const authz = req.authz!;
+    const isCoord = authz.snapshot.activeCoordinators.some((c) => c.userId === req.user!.id);
+    if (!isExecutive(req.user!) && !isCoord) {
+      return res.status(403).json({ error: 'Eski kayıt eşleştirme raporu yalnızca yönetim ve koordinatörlere açıktır.' });
+    }
+    const [unlinkedTasks, projects] = await Promise.all([
+      dbClient.query<{ id: number; code: string; title: string; projectName: string; unitId: number | null }>(
+        `SELECT id, code, title, project_name AS projectName, unit_id AS unitId
+         FROM tasks
+         WHERE project_id IS NULL AND TRIM(COALESCE(project_name, '')) <> ''
+         ORDER BY id DESC`,
+      ),
+      dbClient.query<{ id: number; code: string; title: string }>('SELECT id, code, title FROM projects'),
+    ]);
+    const candidates = projects.map((p) => ({ id: Number(p.id), code: p.code, title: p.title }));
+    const report = unlinkedTasks.map((t) => ({
+      taskId: Number(t.id),
+      code: t.code,
+      title: t.title,
+      legacyProjectName: t.projectName,
+      unitId: t.unitId !== null ? Number(t.unitId) : null,
+      match: matchLegacyTaskProject(t.projectName, candidates),
+    }));
+    res.json({
+      unlinkedCount: report.length,
+      ambiguousCount: report.filter((r) => r.match.status === 'ambiguous').length,
+      unmatchedCount: report.filter((r) => r.match.status === 'unmatched').length,
+      records: report,
+    });
+  });
+
   router.get('/tasks/:id', requireAuth, async (req: AuthedRequest, res) => {
     const taskId = Number(req.params.id);
     const task = await dbClient.get<any>(
       `SELECT t.id, t.code, t.title, t.description, t.status, t.priority,
               t.unit_id AS unitId, u.name AS unitName, u.slug AS unitSlug,
-              t.project_name AS projectName, t.event_name AS eventName,
+              t.project_id AS projectId, p.code AS projectCode, p.title AS projectTitle,
+              t.project_name AS projectName,
+              t.meeting_id AS meetingId, bm.title AS meetingTitle, bm.scheduled_at AS meetingScheduledAt,
+              t.event_id AS eventId, ev.title AS eventTitle, t.event_name AS eventName,
+              t.resolution_id AS resolutionId, br.ref_code AS resolutionRefCode,
+              COALESCE(t.due_date_locked, 0) AS dueDateLocked,
               t.creator_id AS creatorId, cu.full_name AS creatorName,
               t.assignee_id AS assigneeId, au.full_name AS assigneeName,
               t.start_date AS startDate, t.due_date AS dueDate, t.completed_at AS completedAt,
@@ -105,6 +183,10 @@ export function createTasksRouter(): Router {
               t.created_at AS createdAt, t.updated_at AS updatedAt
        FROM tasks t
        LEFT JOIN units u ON u.id = t.unit_id
+       LEFT JOIN projects p ON p.id = t.project_id
+       LEFT JOIN board_meetings bm ON bm.id = t.meeting_id
+       LEFT JOIN events ev ON ev.id = t.event_id
+       LEFT JOIN board_resolutions br ON br.id = t.resolution_id
        JOIN users cu ON cu.id = t.creator_id
        LEFT JOIN users au ON au.id = t.assignee_id
        WHERE t.id = ?`,
@@ -143,6 +225,20 @@ export function createTasksRouter(): Router {
     res.json({
       task: {
         ...task,
+        id: Number(task.id),
+        projectId: task.projectId !== null && task.projectId !== undefined ? Number(task.projectId) : null,
+        projectCode: task.projectCode || null,
+        projectTitle: task.projectTitle || null,
+        projectName: task.projectTitle || task.projectName || '',
+        meetingId: task.meetingId !== null && task.meetingId !== undefined ? Number(task.meetingId) : null,
+        meetingTitle: task.meetingTitle || null,
+        meetingScheduledAt: task.meetingScheduledAt || null,
+        eventId: task.eventId !== null && task.eventId !== undefined ? Number(task.eventId) : null,
+        eventTitle: task.eventTitle || null,
+        eventName: task.eventTitle || task.eventName || '',
+        resolutionId: task.resolutionId !== null && task.resolutionId !== undefined ? Number(task.resolutionId) : null,
+        resolutionRefCode: task.resolutionRefCode || null,
+        dueDateLocked: Boolean(task.dueDateLocked),
         labels: safeJsonParse<string[]>(task.labelsJson, []),
         isCrossUnit: Boolean(task.isCrossUnit),
         checklists: checklists.map((c) => ({ ...c, isDone: Boolean(c.isDone) })),
@@ -159,11 +255,15 @@ export function createTasksRouter(): Router {
       status,
       priority,
       unitId,
+      projectId,
       projectName,
+      meetingId,
+      eventId,
       eventName,
       assigneeId,
       startDate,
       dueDate,
+      dueDateLocked,
       labels,
       isCrossUnit,
       checklists,
@@ -173,7 +273,84 @@ export function createTasksRouter(): Router {
       return res.status(400).json({ error: 'Görev başlığı zorunludur.' });
     }
 
-    const numericUnitId = unitId ? Number(unitId) : null;
+    let numericUnitId = unitId ? Number(unitId) : null;
+    let resolvedProjectId: number | null = null;
+    let resolvedProjectName = String(projectName || '').trim();
+    if (projectId !== undefined && projectId !== null && projectId !== '') {
+      const pid = Number(projectId);
+      const proj = await dbClient.get<{ id: number; title: string; unitId: number | null }>(
+        'SELECT id, title, unit_id AS unitId FROM projects WHERE id = ?',
+        [pid],
+      );
+      if (!proj) return res.status(404).json({ error: 'Bağlanmak istenen proje bulunamadı.' });
+      if (
+        !isExecutive(req.user!) &&
+        proj.unitId !== null &&
+        !canAccessUnitWorkspace(authz, Number(proj.unitId))
+      ) {
+        return res.status(403).json({ error: 'Bu projeye görev bağlama yetkiniz bulunmamaktadır.' });
+      }
+      resolvedProjectId = Number(proj.id);
+      resolvedProjectName = proj.title;
+      if (numericUnitId === null && proj.unitId !== null) {
+        numericUnitId = Number(proj.unitId);
+      }
+    }
+
+    let resolvedEventId: number | null = null;
+    let resolvedEventName = String(eventName || '').trim();
+    if (eventId !== undefined && eventId !== null && eventId !== '') {
+      const eid = Number(eventId);
+      const ev = await dbClient.get<{ id: number; title: string; unitId: number | null; projectId: number | null }>(
+        'SELECT id, title, unit_id AS unitId, project_id AS projectId FROM events WHERE id = ?',
+        [eid],
+      );
+      if (!ev) return res.status(404).json({ error: 'Bağlanmak istenen etkinlik bulunamadı.' });
+      if (
+        !isExecutive(req.user!) &&
+        ev.unitId !== null &&
+        !canAccessUnitWorkspace(authz, Number(ev.unitId))
+      ) {
+        return res.status(403).json({ error: 'Bu etkinliğe görev bağlama yetkiniz bulunmamaktadır.' });
+      }
+      resolvedEventId = Number(ev.id);
+      resolvedEventName = ev.title;
+      if (resolvedProjectId === null && ev.projectId !== null) {
+        resolvedProjectId = Number(ev.projectId);
+      }
+      if (numericUnitId === null && ev.unitId !== null) {
+        numericUnitId = Number(ev.unitId);
+      }
+    }
+
+    let resolvedMeetingId: number | null = null;
+    if (meetingId !== undefined && meetingId !== null && meetingId !== '') {
+      const mid = Number(meetingId);
+      const meeting = await dbClient.get<{
+        id: number;
+        meetingType: string;
+        unitId: number | null;
+        createdBy: number;
+      }>(
+        'SELECT id, meeting_type AS meetingType, unit_id AS unitId, created_by AS createdBy FROM board_meetings WHERE id = ?',
+        [mid],
+      );
+      if (!meeting) return res.status(404).json({ error: 'Bağlanmak istenen toplantı bulunamadı.' });
+      if (
+        !canAccessMeeting(authz, {
+          meetingType: meeting.meetingType,
+          unitId: meeting.unitId !== null ? Number(meeting.unitId) : null,
+          createdBy: Number(meeting.createdBy),
+        })
+      ) {
+        return res.status(403).json({ error: 'Bu toplantıya görev bağlama yetkiniz bulunmamaktadır.' });
+      }
+      resolvedMeetingId = Number(meeting.id);
+      if (numericUnitId === null && meeting.unitId !== null) {
+        numericUnitId = Number(meeting.unitId);
+      }
+    }
+
     const createCheck = canCreateTaskInUnit(authz, numericUnitId);
     if (!createCheck.allowed) {
       return res.status(403).json({ error: createCheck.reason });
@@ -203,8 +380,8 @@ export function createTasksRouter(): Router {
       const generatedCode = buildTaskCode(Number(maxRow?.m || 0) + 1);
 
       const ins = await tx.run(
-        `INSERT INTO tasks (code, title, description, status, priority, unit_id, project_name, event_name, creator_id, assignee_id, start_date, due_date, labels_json, is_cross_unit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (code, title, description, status, priority, unit_id, project_id, project_name, meeting_id, event_id, event_name, creator_id, assignee_id, start_date, due_date, due_date_locked, labels_json, is_cross_unit)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           generatedCode,
           String(title).trim(),
@@ -212,12 +389,16 @@ export function createTasksRouter(): Router {
           status || 'planned',
           priority || 'normal',
           numericUnitId,
-          String(projectName || '').trim(),
-          String(eventName || '').trim(),
+          resolvedProjectId,
+          resolvedProjectName,
+          resolvedMeetingId,
+          resolvedEventId,
+          resolvedEventName,
           req.user!.id,
           finalAssigneeId,
           startDate || null,
           dueDate || null,
+          dueDateLocked ? 1 : 0,
           JSON.stringify(Array.isArray(labels) ? labels : []),
           isCrossUnit ? 1 : 0,
         ],
@@ -236,18 +417,35 @@ export function createTasksRouter(): Router {
         }
       }
 
-      if (finalAssigneeId && finalAssigneeId !== req.user!.id) {
-        await tx.run(
-          'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-          [finalAssigneeId, 'task', `Yeni görev atandı: ${generatedCode}`, String(title).trim(), '/tasks'],
-        );
-      }
-
       return { taskId: createdTaskId, code: generatedCode };
     });
 
-    await writeAuditLogAsync(req.user!, 'task_created', 'task', taskId, { code, title, unitId: numericUnitId });
-    res.status(201).json({ id: taskId, code });
+    if (finalAssigneeId && finalAssigneeId !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: finalAssigneeId,
+        category: 'task',
+        title: `Yeni görev atandı: ${code}`,
+        message: String(title).trim(),
+        linkPath: '/tasks',
+        dedupeKey: `task:assign:${taskId}:u${finalAssigneeId}`,
+      });
+    }
+
+    await writeAuditLogAsync(req.user!, 'task_created', 'task', taskId, {
+      code,
+      title,
+      unitId: numericUnitId,
+      projectId: resolvedProjectId,
+      meetingId: resolvedMeetingId,
+      eventId: resolvedEventId,
+    });
+    res.status(201).json({
+      id: taskId,
+      code,
+      projectId: resolvedProjectId,
+      meetingId: resolvedMeetingId,
+      eventId: resolvedEventId,
+    });
   });
 
   router.patch('/tasks/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -255,18 +453,37 @@ export function createTasksRouter(): Router {
     const existing = await dbClient.get<{
       id: number;
       code: string;
+      title: string;
       status: string;
       unitId: number | null;
       creatorId: number;
       assigneeId: number | null;
+      dueDate: string | null;
+      resolutionId: number | null;
     }>(
-      'SELECT id, code, status, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId FROM tasks WHERE id = ?',
+      'SELECT id, code, title, status, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId, due_date AS dueDate, resolution_id AS resolutionId FROM tasks WHERE id = ?',
       [taskId],
     );
     if (!existing) return res.status(404).json({ error: 'Görev bulunamadı.' });
 
-    const { title, description, status, priority, unitId, projectName, eventName, assigneeId, startDate, dueDate, labels, isCrossUnit } =
-      req.body ?? {};
+    const {
+      title,
+      description,
+      status,
+      priority,
+      unitId,
+      projectId,
+      projectName,
+      meetingId,
+      eventId,
+      eventName,
+      assigneeId,
+      startDate,
+      dueDate,
+      dueDateLocked,
+      labels,
+      isCrossUnit,
+    } = req.body ?? {};
 
     const isStatusOnly =
       status !== undefined &&
@@ -274,6 +491,9 @@ export function createTasksRouter(): Router {
       description === undefined &&
       priority === undefined &&
       unitId === undefined &&
+      projectId === undefined &&
+      meetingId === undefined &&
+      eventId === undefined &&
       assigneeId === undefined;
 
     const check = canMutateTask(
@@ -288,6 +508,91 @@ export function createTasksRouter(): Router {
     if (!check.allowed) {
       return res.status(403).json({ error: check.reason });
     }
+
+    let nextProjectId: number | null = null;
+    let syncedProjectName: string | null = projectName !== undefined ? String(projectName).trim() : null;
+    if (projectId !== undefined) {
+      if (projectId === null || projectId === '') {
+        nextProjectId = null;
+        if (projectName === undefined) syncedProjectName = '';
+      } else {
+        const pid = Number(projectId);
+        const proj = await dbClient.get<{ id: number; title: string; unitId: number | null }>(
+          'SELECT id, title, unit_id AS unitId FROM projects WHERE id = ?',
+          [pid],
+        );
+        if (!proj) return res.status(404).json({ error: 'Bağlanmak istenen proje bulunamadı.' });
+        if (
+          !isExecutive(req.user!) &&
+          proj.unitId !== null &&
+          !canAccessUnitWorkspace(req.authz!, Number(proj.unitId))
+        ) {
+          return res.status(403).json({ error: 'Bu projeye görev bağlama yetkiniz bulunmamaktadır.' });
+        }
+        nextProjectId = Number(proj.id);
+        syncedProjectName = proj.title;
+      }
+    }
+
+    let nextEventId: number | null = null;
+    let syncedEventName: string | null = eventName !== undefined ? String(eventName).trim() : null;
+    if (eventId !== undefined) {
+      if (eventId === null || eventId === '') {
+        nextEventId = null;
+        if (eventName === undefined) syncedEventName = '';
+      } else {
+        const eid = Number(eventId);
+        const ev = await dbClient.get<{ id: number; title: string; unitId: number | null }>(
+          'SELECT id, title, unit_id AS unitId FROM events WHERE id = ?',
+          [eid],
+        );
+        if (!ev) return res.status(404).json({ error: 'Bağlanmak istenen etkinlik bulunamadı.' });
+        if (
+          !isExecutive(req.user!) &&
+          ev.unitId !== null &&
+          !canAccessUnitWorkspace(req.authz!, Number(ev.unitId))
+        ) {
+          return res.status(403).json({ error: 'Bu etkinliğe görev bağlama yetkiniz bulunmamaktadır.' });
+        }
+        nextEventId = Number(ev.id);
+        syncedEventName = ev.title;
+      }
+    }
+
+    let nextMeetingId: number | null = null;
+    if (meetingId !== undefined) {
+      if (meetingId === null || meetingId === '') {
+        nextMeetingId = null;
+      } else {
+        const mid = Number(meetingId);
+        const meeting = await dbClient.get<{
+          id: number;
+          meetingType: string;
+          unitId: number | null;
+          createdBy: number;
+        }>(
+          'SELECT id, meeting_type AS meetingType, unit_id AS unitId, created_by AS createdBy FROM board_meetings WHERE id = ?',
+          [mid],
+        );
+        if (!meeting) return res.status(404).json({ error: 'Bağlanmak istenen toplantı bulunamadı.' });
+        if (
+          !canAccessMeeting(req.authz!, {
+            meetingType: meeting.meetingType,
+            unitId: meeting.unitId !== null ? Number(meeting.unitId) : null,
+            createdBy: Number(meeting.createdBy),
+          })
+        ) {
+          return res.status(403).json({ error: 'Bu toplantıya görev bağlama yetkiniz bulunmamaktadır.' });
+        }
+        nextMeetingId = Number(meeting.id);
+      }
+    }
+
+    // Stage 2D: When a user explicitly modifies a task's dueDate, lock it (`due_date_locked = 1`)
+    // so moving a linked event date never silently overwrites the custom deadline.
+    const shouldUpdateDueLock =
+      dueDateLocked !== undefined || (dueDate !== undefined && String(dueDate || '') !== String(existing.dueDate || ''));
+    const nextDueLockedVal = dueDateLocked !== undefined ? (dueDateLocked ? 1 : 0) : 1;
 
     const nowSql = utcNowSql();
     const completedAt =
@@ -304,11 +609,15 @@ export function createTasksRouter(): Router {
            status = COALESCE(?, status),
            priority = COALESCE(?, priority),
            unit_id = CASE WHEN ? IS NOT NULL THEN ? ELSE unit_id END,
+           project_id = CASE WHEN ? = 1 THEN ? ELSE project_id END,
            project_name = COALESCE(?, project_name),
+           meeting_id = CASE WHEN ? = 1 THEN ? ELSE meeting_id END,
+           event_id = CASE WHEN ? = 1 THEN ? ELSE event_id END,
            event_name = COALESCE(?, event_name),
            assignee_id = CASE WHEN ? = 1 THEN ? ELSE assignee_id END,
            start_date = CASE WHEN ? = 1 THEN ? ELSE start_date END,
            due_date = CASE WHEN ? = 1 THEN ? ELSE due_date END,
+           due_date_locked = CASE WHEN ? = 1 THEN ? ELSE due_date_locked END,
            labels_json = COALESCE(?, labels_json),
            is_cross_unit = COALESCE(?, is_cross_unit),
            completed_at = CASE WHEN ? = 1 THEN ? ELSE completed_at END,
@@ -321,14 +630,22 @@ export function createTasksRouter(): Router {
         priority || null,
         unitId !== undefined ? 1 : null,
         unitId ? Number(unitId) : null,
-        projectName !== undefined ? String(projectName).trim() : null,
-        eventName !== undefined ? String(eventName).trim() : null,
+        projectId !== undefined ? 1 : 0,
+        nextProjectId,
+        syncedProjectName,
+        meetingId !== undefined ? 1 : 0,
+        nextMeetingId,
+        eventId !== undefined ? 1 : 0,
+        nextEventId,
+        syncedEventName,
         assigneeId !== undefined ? 1 : 0,
         assigneeId ? Number(assigneeId) : null,
         startDate !== undefined ? 1 : 0,
         startDate || null,
         dueDate !== undefined ? 1 : 0,
         dueDate || null,
+        shouldUpdateDueLock ? 1 : 0,
+        nextDueLockedVal,
         Array.isArray(labels) ? JSON.stringify(labels) : null,
         isCrossUnit !== undefined ? (isCrossUnit ? 1 : 0) : null,
         completedAt !== undefined ? 1 : 0,
@@ -337,6 +654,23 @@ export function createTasksRouter(): Router {
         taskId,
       ],
     );
+
+    const nextAssigneeNum = assigneeId !== undefined ? (assigneeId ? Number(assigneeId) : null) : existing.assigneeId;
+    if (
+      assigneeId !== undefined &&
+      nextAssigneeNum &&
+      nextAssigneeNum !== existing.assigneeId &&
+      nextAssigneeNum !== req.user!.id
+    ) {
+      await createDedupedNotificationAsync({
+        userId: nextAssigneeNum,
+        category: 'task',
+        title: `Görev size atandı: ${existing.code}`,
+        message: title ? String(title).trim() : existing.title,
+        linkPath: '/tasks',
+        dedupeKey: `task:reassign:${taskId}:u${nextAssigneeNum}`,
+      });
+    }
 
     if (status === 'completed' && existing.status !== 'completed') {
       const badge = await dbClient.get<{ id: number }>("SELECT id FROM badges WHERE slug = 'ilk-gorev'");
@@ -356,14 +690,9 @@ export function createTasksRouter(): Router {
       }
     }
 
-    if (assigneeId !== undefined) {
-      const nextAssignee = assigneeId ? Number(assigneeId) : null;
-      if (nextAssignee && nextAssignee !== existing.assigneeId && nextAssignee !== req.user!.id) {
-        await dbClient.run(
-          'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
-          [nextAssignee, 'task', `Görev atandı: ${existing.code}`, String(title || existing.code), '/tasks'],
-        );
-      }
+    // Stage 4C: Keep board resolution execution_status synchronized WITHOUT altering historical decision status
+    if (existing.resolutionId && status !== undefined && status !== existing.status) {
+      await syncResolutionExecutionStatusAsync(Number(existing.resolutionId));
     }
 
     await writeAuditLogAsync(req.user!, 'task_updated', 'task', taskId, { code: existing.code, status });
@@ -378,8 +707,9 @@ export function createTasksRouter(): Router {
       unitId: number | null;
       creatorId: number;
       assigneeId: number | null;
+      resolutionId: number | null;
     }>(
-      'SELECT id, code, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId FROM tasks WHERE id = ?',
+      'SELECT id, code, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId, resolution_id AS resolutionId FROM tasks WHERE id = ?',
       [taskId],
     );
     if (!existing) return res.status(404).json({ error: 'Görev bulunamadı.' });
@@ -396,6 +726,9 @@ export function createTasksRouter(): Router {
     if (!check.allowed) return res.status(403).json({ error: check.reason });
 
     await dbClient.run('DELETE FROM tasks WHERE id = ?', [taskId]);
+    if (existing.resolutionId) {
+      await syncResolutionExecutionStatusAsync(Number(existing.resolutionId));
+    }
     await writeAuditLogAsync(req.user!, 'task_deleted', 'task', taskId, { code: existing.code });
     res.json({ ok: true });
   });

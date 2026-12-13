@@ -1,17 +1,30 @@
 import type { Router } from 'express';
-import type { AccountStatus, DelegatedPermissionKey, GlobalRole, UnitRecord } from '../../domain/types.ts';
+import type {
+  AccountStatus,
+  DelegatedPermissionKey,
+  ExecutiveBoardChairpersonSource,
+  ExecutiveBoardRosterMember,
+  GlobalRole,
+  UnitRecord,
+} from '../../domain/types.ts';
 import { DEFAULT_RESPONSIBLE_PERMISSIONS } from '../../domain/types.ts';
 import {
   canAppointCoordinator,
   canAppointResponsible,
   canConfigureDelegatedPermissions,
+  canManageExecutiveBoardRoster,
   canModifyGlobalRole,
   getEffectiveUnitPermissions,
+  isExecutiveBoardMember,
+  resolveBoardChairpersonUserId,
+  validateBoardChairpersonAssignment,
   validateCoordinatorAppointment,
+  validateExecutiveBoardMemberCandidate,
   validateResponsibleAppointment,
 } from '../../domain/governance.ts';
 import {
   canAccessAnnouncement,
+  canAccessApproval,
   canAccessCalendarEvent,
   canAccessDocument,
   canAccessEnsembleProduction,
@@ -20,7 +33,9 @@ import {
   canAccessTask,
   canAccessUnitMailbox,
   canAccessUnitWorkspace,
+  canCreateTaskInUnit,
   canCreateUserWithRole,
+  canDecideApproval,
   canDeleteTargetUser,
   canManageTargetUser,
   canManageUsers,
@@ -148,10 +163,314 @@ export async function buildUnitRecordsAsync(authz?: AuthzContext): Promise<
   });
 }
 
+export async function buildExecutiveBoardRosterAsync(showEmails = false): Promise<{
+  chair: {
+    id: number;
+    fullName: string;
+    title: string;
+    globalRole: GlobalRole;
+    source: ExecutiveBoardChairpersonSource;
+    assignedAt: string | null;
+  } | null;
+  chairSource: ExecutiveBoardChairpersonSource;
+  generalArtisticDirector: { id: number; fullName: string; title: string; globalRole: GlobalRole } | null;
+  secretaryGeneral: { id: number; fullName: string; title: string; globalRole: GlobalRole } | null;
+  coordinators: Array<{
+    userId: number;
+    fullName: string;
+    title: string;
+    globalRole: GlobalRole;
+    unitId: number;
+    unitName: string;
+    unitSlug: string;
+    assignedAt: string;
+  }>;
+  appointedMembers: Array<{
+    userId: number;
+    fullName: string;
+    email?: string;
+    title: string;
+    globalRole: GlobalRole;
+    seatTitle: string;
+    membershipType: 'appointed' | 'ex_officio';
+    appointedAt: string;
+    notes: string;
+  }>;
+  members: ExecutiveBoardRosterMember[];
+  governanceRule: string;
+  recurrencePolicy: {
+    cadence: string;
+    defaultDurationMinutes: number;
+    rrule: string;
+    timeConfigurableNote: string;
+  };
+}> {
+  const [sg, gad, coordinators, appointedRows, settingsRow] = await Promise.all([
+    dbClient.get<{ id: number; fullName: string; email: string; title: string; globalRole: GlobalRole }>(
+      `SELECT id, full_name AS fullName, email, title, global_role AS globalRole
+       FROM users WHERE global_role = 'secretary_general' AND is_active = 1 ORDER BY id ASC LIMIT 1`,
+    ),
+    dbClient.get<{ id: number; fullName: string; email: string; title: string; globalRole: GlobalRole }>(
+      `SELECT id, full_name AS fullName, email, title, global_role AS globalRole
+       FROM users WHERE global_role = 'general_artistic_director' AND is_active = 1 ORDER BY id ASC LIMIT 1`,
+    ),
+    dbClient.query<{
+      userId: number;
+      fullName: string;
+      email: string;
+      title: string;
+      globalRole: GlobalRole;
+      unitId: number;
+      unitName: string;
+      unitSlug: string;
+      assignedAt: string;
+    }>(
+      `SELECT u.id AS userId, u.full_name AS fullName, u.email, u.title, u.global_role AS globalRole,
+              un.id AS unitId, un.name AS unitName, un.slug AS unitSlug, c.assigned_at AS assignedAt
+       FROM active_unit_coordinators c
+       JOIN users u ON u.id = c.user_id AND u.is_active = 1
+       JOIN units un ON un.id = c.unit_id AND un.is_active = 1
+       ORDER BY un.sort_order ASC, un.id ASC`,
+    ),
+    dbClient
+      .query<{
+        userId: number;
+        fullName: string;
+        email: string;
+        title: string;
+        globalRole: GlobalRole;
+        seatTitle: string;
+        membershipType: 'appointed' | 'ex_officio';
+        appointedAt: string;
+        notes: string;
+      }>(
+        `SELECT e.user_id AS userId, u.full_name AS fullName, u.email, u.title, u.global_role AS globalRole,
+                e.seat_title AS seatTitle, e.membership_type AS membershipType,
+                e.appointed_at AS appointedAt, COALESCE(e.notes, '') AS notes
+         FROM executive_board_members e
+         JOIN users u ON u.id = e.user_id AND u.is_active = 1
+         WHERE e.is_active = 1
+         ORDER BY e.appointed_at ASC, e.id ASC`,
+      )
+      .catch(() => []),
+    dbClient
+      .get<{
+        chairpersonUserId: number | null;
+        chairpersonSource: ExecutiveBoardChairpersonSource;
+        chairpersonAssignedAt: string | null;
+      }>(
+        `SELECT s.chairperson_user_id AS chairpersonUserId,
+                s.chairperson_source AS chairpersonSource,
+                s.chairperson_assigned_at AS chairpersonAssignedAt
+         FROM executive_board_settings s
+         WHERE s.id = 1`,
+      )
+      .catch(() => undefined),
+  ]);
+
+  const rosterMap = new Map<
+    number,
+    {
+      userId: number;
+      fullName: string;
+      email: string;
+      title: string;
+      globalRole: GlobalRole;
+      seatTitle: string;
+      sources: Set<'general_artistic_director' | 'secretary_general' | 'unit_coordinator' | 'appointed'>;
+      coordinatedUnits: { unitId: number; unitName: string; unitSlug: string }[];
+    }
+  >();
+
+  const ensureEntry = (u: { id: number; fullName: string; email: string; title: string; globalRole: GlobalRole }) => {
+    const uid = Number(u.id);
+    let entry = rosterMap.get(uid);
+    if (!entry) {
+      entry = {
+        userId: uid,
+        fullName: u.fullName,
+        email: u.email,
+        title: u.title,
+        globalRole: u.globalRole,
+        seatTitle: '',
+        sources: new Set(),
+        coordinatedUnits: [],
+      };
+      rosterMap.set(uid, entry);
+    }
+    return entry;
+  };
+
+  if (sg) {
+    ensureEntry(sg).sources.add('secretary_general');
+  }
+  if (gad) {
+    ensureEntry(gad).sources.add('general_artistic_director');
+  }
+  for (const c of coordinators) {
+    const entry = ensureEntry({
+      id: Number(c.userId),
+      fullName: c.fullName,
+      email: c.email,
+      title: c.title,
+      globalRole: c.globalRole,
+    });
+    entry.sources.add('unit_coordinator');
+    if (!entry.coordinatedUnits.some((u) => u.unitId === Number(c.unitId))) {
+      entry.coordinatedUnits.push({
+        unitId: Number(c.unitId),
+        unitName: c.unitName,
+        unitSlug: c.unitSlug,
+      });
+    }
+  }
+  for (const a of appointedRows) {
+    const entry = ensureEntry({
+      id: Number(a.userId),
+      fullName: a.fullName,
+      email: a.email,
+      title: a.title,
+      globalRole: a.globalRole,
+    });
+    entry.sources.add('appointed');
+    if (a.seatTitle) entry.seatTitle = a.seatTitle;
+  }
+
+  // Resolve chairperson: explicit assigned chair (only if still an active board member), else Secretary General default
+  const explicitChairId =
+    settingsRow?.chairpersonUserId && rosterMap.has(Number(settingsRow.chairpersonUserId))
+      ? Number(settingsRow.chairpersonUserId)
+      : null;
+
+  const chairResolution = resolveBoardChairpersonUserId(
+    {
+      activeCoordinators: coordinators.map((c) => ({ unitId: Number(c.unitId), userId: Number(c.userId) })),
+      activeResponsibles: [],
+      memberships: [],
+      executiveBoardMembers: appointedRows.map((a) => ({
+        userId: Number(a.userId),
+        seatTitle: a.seatTitle,
+        membershipType: a.membershipType,
+      })),
+      boardChairpersonUserId: explicitChairId,
+    },
+    sg ? Number(sg.id) : null,
+  );
+
+  const chairEntry = chairResolution.userId ? rosterMap.get(chairResolution.userId) || null : null;
+
+  const members: ExecutiveBoardRosterMember[] = Array.from(rosterMap.values()).map((entry) => {
+    const isChair = chairEntry !== null && entry.userId === chairEntry.userId;
+    const isAppointed = entry.sources.has('appointed');
+    const isNatural =
+      entry.sources.has('general_artistic_director') ||
+      entry.sources.has('secretary_general') ||
+      entry.sources.has('unit_coordinator');
+
+    const roleParts: string[] = [];
+    if (isChair) roleParts.push('Yürütme Kurulu Başkanı');
+    if (entry.sources.has('secretary_general')) roleParts.push('Genel Sekreter');
+    if (entry.sources.has('general_artistic_director')) roleParts.push('Genel Sanat Yönetmeni');
+    if (entry.coordinatedUnits.length === 1) {
+      roleParts.push(`${entry.coordinatedUnits[0].unitName} Koordinatörü`);
+    } else if (entry.coordinatedUnits.length > 1) {
+      roleParts.push(
+        `${entry.coordinatedUnits.map((u) => u.unitName.replace(' Koordinatörlüğü', '')).join(' & ')} Koordinatörü`,
+      );
+    }
+    if (isAppointed && !isNatural) {
+      roleParts.push(entry.seatTitle || 'Yürütme Kurulu Üyesi');
+    }
+
+    const firstUnit = entry.coordinatedUnits[0] || null;
+    return {
+      userId: entry.userId,
+      fullName: entry.fullName,
+      email: showEmails ? entry.email : undefined,
+      title: entry.title,
+      globalRole: entry.globalRole,
+      boardRole: roleParts.join(' · ') || 'Yürütme Kurulu Üyesi',
+      seatTitle: entry.seatTitle || (isAppointed && !isNatural ? 'Yürütme Kurulu Üyesi' : ''),
+      membershipSources: Array.from(entry.sources),
+      isAppointedMember: isAppointed,
+      isNaturalMember: isNatural,
+      isChair,
+      coordinatedUnits: entry.coordinatedUnits,
+      unitId: firstUnit ? firstUnit.unitId : null,
+      unitName: firstUnit ? firstUnit.unitName : null,
+      unitSlug: firstUnit ? firstUnit.unitSlug : null,
+    };
+  });
+
+  // Sort deterministically: Chair -> GAD -> SG -> Coordinators -> Appointed Members
+  members.sort((a, b) => {
+    if (a.isChair !== b.isChair) return a.isChair ? -1 : 1;
+    const rank = (m: ExecutiveBoardRosterMember) => {
+      if (m.membershipSources.includes('general_artistic_director')) return 1;
+      if (m.membershipSources.includes('secretary_general')) return 2;
+      if (m.membershipSources.includes('unit_coordinator')) return 3;
+      return 4;
+    };
+    const diff = rank(a) - rank(b);
+    return diff !== 0 ? diff : a.fullName.localeCompare(b.fullName, 'tr');
+  });
+
+  return {
+    chair: chairEntry
+      ? {
+          id: chairEntry.userId,
+          fullName: chairEntry.fullName,
+          title: chairEntry.title,
+          globalRole: chairEntry.globalRole,
+          source: chairResolution.source,
+          assignedAt: chairResolution.source === 'assigned' ? settingsRow?.chairpersonAssignedAt || null : null,
+        }
+      : null,
+    chairSource: chairResolution.source,
+    generalArtisticDirector: gad
+      ? { id: Number(gad.id), fullName: gad.fullName, title: gad.title, globalRole: gad.globalRole }
+      : null,
+    secretaryGeneral: sg
+      ? { id: Number(sg.id), fullName: sg.fullName, title: sg.title, globalRole: sg.globalRole }
+      : null,
+    coordinators: coordinators.map((c) => ({
+      userId: Number(c.userId),
+      fullName: c.fullName,
+      title: c.title,
+      globalRole: c.globalRole,
+      unitId: Number(c.unitId),
+      unitName: c.unitName,
+      unitSlug: c.unitSlug,
+      assignedAt: c.assignedAt,
+    })),
+    appointedMembers: appointedRows.map((a) => ({
+      userId: Number(a.userId),
+      fullName: a.fullName,
+      email: showEmails ? a.email : undefined,
+      title: a.title,
+      globalRole: a.globalRole,
+      seatTitle: a.seatTitle || 'Yürütme Kurulu Üyesi',
+      membershipType: a.membershipType === 'ex_officio' ? 'ex_officio' : 'appointed',
+      appointedAt: a.appointedAt,
+      notes: a.notes || '',
+    })),
+    members,
+    governanceRule:
+      'Yürütme Kurulu; aktif Birim Koordinatörleri (bir kişi birden fazla birimin koordinatörü olabilir), koordinatör olmayan atanmış Kurul Üyeleri, Genel Sekreter ve Genel Sanat Yönetmeninden oluşur. Kurul başkanlığı varsayılan olarak Genel Sekreterdedir ve gerektiğinde başka bir Kurul üyesine devredilebilir.',
+    recurrencePolicy: {
+      cadence: 'Ayda 2 kez (Her ayın 2. ve 4. Pazartesi akşamı)',
+      defaultDurationMinutes: 60,
+      rrule: 'FREQ=MONTHLY;BYDAY=2MO,4MO',
+      timeConfigurableNote: 'Başlangıç saati kurul takvimine göre belirlenir.',
+    },
+  };
+}
+
 export function createOrganizationRouter(): Router {
   const router = createAsyncRouter();
   router.use('/units', requireAuth, requireInternalUser);
   router.use('/users', requireAuth, requireInternalUser);
+  router.use('/executive-board', requireAuth, requireInternalUser);
 
   // Strictly role-scoped dashboard overview
   router.get('/dashboard/overview', requireAuth, async (req: AuthedRequest, res) => {
@@ -197,14 +516,24 @@ export function createOrganizationRouter(): Router {
          LEFT JOIN units u ON u.id = t.unit_id
          LEFT JOIN users au ON au.id = t.assignee_id`,
       ),
-      exec
-        ? dbClient.query(
-            `SELECT a.id, a.title, a.category, a.status, a.created_at AS createdAt, u.name AS unitName
+      exec || isAnyCoordinator
+        ? dbClient.query<{
+            id: number;
+            title: string;
+            category: string;
+            status: string;
+            unitId: number | null;
+            requestedBy: number;
+            createdAt: string;
+            unitName: string | null;
+          }>(
+            `SELECT a.id, a.title, a.category, a.status, a.unit_id AS unitId, a.requested_by AS requestedBy,
+                    a.created_at AS createdAt, u.name AS unitName
              FROM approvals a
              LEFT JOIN units u ON u.id = a.unit_id
              WHERE a.status IN ('submitted', 'under_review')
              ORDER BY a.created_at DESC
-             LIMIT 6`,
+             LIMIT 12`,
           )
         : Promise.resolve([]),
       exec
@@ -304,9 +633,41 @@ export function createOrganizationRouter(): Router {
     );
     const myTasks = openTasks.filter((t) => Number(t.assigneeId) === user.id);
 
+    const coordinatedUnitIds = new Set(
+      authz.snapshot.activeCoordinators.filter((c) => c.userId === user.id).map((c) => c.unitId),
+    );
+    const responsibleUnitIds = new Set(
+      authz.snapshot.activeResponsibles.filter((r) => r.userId === user.id).map((r) => r.unitId),
+    );
+
     const visibleUnitsForRadar = exec
       ? units.filter((u) => u.isActive)
-      : units.filter((u) => u.isActive && u.hasAccess);
+      : coordinatedUnitIds.size > 0
+        ? units.filter((u) => u.isActive && coordinatedUnitIds.has(u.id))
+        : responsibleUnitIds.size > 0
+          ? units.filter((u) => u.isActive && responsibleUnitIds.has(u.id))
+          : [];
+
+    const scopedPendingApprovals = pendingApprovals
+      .filter((a) =>
+        canAccessApproval(authz, {
+          unitId: a.unitId !== null ? Number(a.unitId) : null,
+          requestedBy: Number(a.requestedBy),
+        }),
+      )
+      .map((a) => ({
+        ...a,
+        canDecide: canDecideApproval(authz, {
+          category: a.category,
+          unitId: a.unitId !== null ? Number(a.unitId) : null,
+          requestedBy: Number(a.requestedBy),
+        }).allowed,
+      }))
+      .slice(0, 8);
+
+    const canCreateTask =
+      exec ||
+      units.some((u) => u.isActive && u.hasAccess && canCreateTaskInUnit(authz, u.id).allowed);
 
     const workloadRadar = computeUnitWorkloadMetrics(
       visibleUnitsForRadar.map((u) => ({ id: u.id, name: u.name, slug: u.slug, isActive: u.isActive })),
@@ -521,15 +882,18 @@ export function createOrganizationRouter(): Router {
                   ? 'unit_responsible'
                   : 'unit_member';
 
-    const todayTasks = openTasks
-      .filter(
-        (t) =>
-          (t.dueDate && String(t.dueDate).slice(0, 10) <= todayIstanbul) ||
-          Number(t.assigneeId) === user.id ||
-          t.priority === 'critical' ||
-          t.priority === 'high',
-      )
-      .slice(0, 10);
+    const todayTasks =
+      persona === 'unit_member' || persona === 'advisory_board' || persona === 'ensemble_member'
+        ? myTasks.slice(0, 10)
+        : openTasks
+            .filter(
+              (t) =>
+                (t.dueDate && String(t.dueDate).slice(0, 10) <= todayIstanbul) ||
+                Number(t.assigneeId) === user.id ||
+                t.priority === 'critical' ||
+                t.priority === 'high',
+            )
+            .slice(0, 10);
 
     const upcomingDates: {
       id: string;
@@ -547,29 +911,33 @@ export function createOrganizationRouter(): Router {
         subtitle: ev.location || 'Takvim Etkinliği',
         path: '/calendar',
       })),
-      ...openTasks
-        .filter((t) => Boolean(t.dueDate))
-        .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
-        .slice(0, 5)
-        .map((t) => ({
-          id: `task-${t.id}`,
-          kind: 'task' as const,
-          title: `${t.code} · ${t.title}`,
-          date: String(t.dueDate),
-          subtitle: t.unitName ? `${t.unitName} · Görev Teslimi` : 'Görev Teslimi',
-          path: '/tasks',
-        })),
-      ...visibleProductions
-        .filter((p) => Boolean(p.concertDate))
-        .slice(0, 3)
-        .map((p) => ({
-          id: `prod-${p.id}`,
-          kind: 'production' as const,
-          title: p.title,
-          date: p.concertDate,
-          subtitle: p.venue || 'Ensemble Prodüksiyonu',
-          path: '/ensemble',
-        })),
+      ...(persona === 'advisory_board'
+        ? []
+        : (persona === 'unit_member' ? myTasks : openTasks)
+            .filter((t) => Boolean(t.dueDate))
+            .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
+            .slice(0, 5)
+            .map((t) => ({
+              id: `task-${t.id}`,
+              kind: 'task' as const,
+              title: `${t.code} · ${t.title}`,
+              date: String(t.dueDate),
+              subtitle: t.unitName ? `${t.unitName} · Görev Teslimi` : 'Görev Teslimi',
+              path: '/tasks',
+            }))),
+      ...(persona === 'advisory_board'
+        ? []
+        : visibleProductions
+            .filter((p) => Boolean(p.concertDate))
+            .slice(0, 3)
+            .map((p) => ({
+              id: `prod-${p.id}`,
+              kind: 'production' as const,
+              title: p.title,
+              date: p.concertDate,
+              subtitle: p.venue || 'Ensemble Prodüksiyonu',
+              path: '/ensemble',
+            }))),
     ]
       .sort((a, b) => String(a.date).localeCompare(String(b.date)))
       .slice(0, 8);
@@ -577,14 +945,18 @@ export function createOrganizationRouter(): Router {
     res.json({
       todayIstanbul,
       persona,
+      canCreateTask,
       kpis: {
         activeUnits: units.filter((u) => u.isActive).length,
         accessibleUnits: units.filter((u) => u.isActive && u.hasAccess).length,
-        openTasks: openTasks.length,
+        openTasks: persona === 'unit_member' ? myTasks.length : openTasks.length,
         completedTasks: completedTasks.length,
-        overdueTasks: overdueTasks.length,
+        overdueTasks:
+          persona === 'unit_member'
+            ? myTasks.filter((t) => isTaskOverdue({ status: t.status as any, dueDate: t.dueDate }, todayIstanbul)).length
+            : overdueTasks.length,
         myOpenTasks: myTasks.length,
-        pendingApprovals: pendingApprovals.length,
+        pendingApprovals: scopedPendingApprovals.filter((a) => a.canDecide).length,
         openResolutions: openResolutionsCount,
         activeUsers: activeUserCount,
         visibleProductions: visibleProductions.length,
@@ -609,7 +981,7 @@ export function createOrganizationRouter(): Router {
       upcomingDates,
       myTasks: myTasks.slice(0, 10),
       overdueList: overdueTasks.slice(0, 6),
-      pendingApprovals,
+      pendingApprovals: scopedPendingApprovals,
       openExecutiveRequests,
       recentResolutions,
       upcomingEvents,
@@ -639,7 +1011,7 @@ export function createOrganizationRouter(): Router {
       whereClause = '';
     }
 
-    const [rows, memberships, coords, resps] = await Promise.all([
+    const [rows, memberships, coords, resps, boardMembers, boardSettings] = await Promise.all([
       dbClient.query<{
         id: number;
         email: string;
@@ -670,13 +1042,27 @@ export function createOrganizationRouter(): Router {
       fullAccess || userMgmt
         ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM unit_memberships WHERE is_active = 1')
         : Promise.resolve([]),
-      fullAccess || userMgmt
-        ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM active_unit_coordinators')
-        : Promise.resolve([]),
+      dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM active_unit_coordinators'),
       fullAccess || userMgmt
         ? dbClient.query<{ userId: number; unitId: number }>('SELECT user_id AS userId, unit_id AS unitId FROM active_unit_responsibles')
         : Promise.resolve([]),
+      dbClient
+        .query<{ userId: number; seatTitle: string }>('SELECT user_id AS userId, seat_title AS seatTitle FROM executive_board_members WHERE is_active = 1')
+        .catch(() => []),
+      dbClient
+        .get<{ chairpersonUserId: number | null }>(
+          'SELECT u.id AS chairpersonUserId FROM executive_board_settings s JOIN users u ON u.id = s.chairperson_user_id AND u.is_active = 1 WHERE s.id = 1',
+        )
+        .catch(() => undefined),
     ]);
+
+    const appointedBoardMap = new Map(boardMembers.map((b) => [Number(b.userId), b.seatTitle || 'Yürütme Kurulu Üyesi']));
+    const sgRow = rows.find((u) => u.globalRole === 'secretary_general' && Boolean(u.isActive));
+    const resolvedChairId = boardSettings?.chairpersonUserId
+      ? Number(boardSettings.chairpersonUserId)
+      : sgRow
+        ? Number(sgRow.id)
+        : null;
 
     res.json({
       fullDirectoryAccess: fullAccess,
@@ -686,6 +1072,16 @@ export function createOrganizationRouter(): Router {
         const canSeePrivate = fullAccess || userMgmt || uid === req.user!.id;
         const resolvedStatus: AccountStatus = (u.accountStatus || (u.isActive ? 'active' : 'archived')) as AccountStatus;
         const displayEmail = resolvedStatus === 'archived' && u.archivedEmail ? u.archivedEmail : u.email;
+        const userCoordUnits = coords.filter((c) => Number(c.userId) === uid).map((c) => Number(c.unitId));
+        const isAppointedBoard = appointedBoardMap.has(uid);
+        const isBoardMember =
+          Boolean(u.isActive) &&
+          u.globalRole !== 'advisory_board' &&
+          u.globalRole !== 'external_collaborator' &&
+          (u.globalRole === 'general_artistic_director' ||
+            u.globalRole === 'secretary_general' ||
+            userCoordUnits.length > 0 ||
+            isAppointedBoard);
         return {
           id: uid,
           email: canSeePrivate ? displayEmail : '',
@@ -702,8 +1098,12 @@ export function createOrganizationRouter(): Router {
           frozenAt: userMgmt ? u.frozenAt || null : null,
           archivedAt: userMgmt ? u.archivedAt || null : null,
           unitIds: fullAccess || userMgmt ? memberships.filter((m) => Number(m.userId) === uid).map((m) => Number(m.unitId)) : undefined,
-          coordinatorUnitIds: fullAccess || userMgmt ? coords.filter((c) => Number(c.userId) === uid).map((c) => Number(c.unitId)) : undefined,
+          coordinatorUnitIds: fullAccess || userMgmt ? userCoordUnits : undefined,
           responsibleUnitIds: fullAccess || userMgmt ? resps.filter((r) => Number(r.userId) === uid).map((r) => Number(r.unitId)) : undefined,
+          isExecutiveBoardMember: isBoardMember,
+          isAppointedBoardMember: isAppointedBoard,
+          isBoardChair: isBoardMember && resolvedChairId === uid,
+          boardSeatTitle: appointedBoardMap.get(uid) || '',
           createdAt: u.createdAt,
         };
       }),
@@ -866,19 +1266,32 @@ export function createOrganizationRouter(): Router {
     await dbClient.transaction(async (tx) => {
       // Immediately terminate all active sessions
       await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
-      // Clear active unit offices and record history
-      const coordRow = await tx.get<{ unitId: number }>(
+      // Clear all active unit coordinator offices (multi-unit safe) and record history
+      const coordRows = await tx.query<{ unitId: number }>(
         'SELECT unit_id AS unitId FROM active_unit_coordinators WHERE user_id = ?',
         [targetId],
       );
-      if (coordRow) {
-        await tx.run('DELETE FROM active_unit_coordinators WHERE user_id = ?', [targetId]);
+      for (const c of coordRows) {
         await tx.run(
           `INSERT INTO unit_office_assignment_history (unit_id, user_id, office_type, action, performed_by, notes)
            VALUES (?, ?, 'coordinator', 'removed', ?, ?)`,
-          [Number(coordRow.unitId), targetId, req.user!.id, 'Kullanıcı hesabı silindiği için görev sonlandırıldı.'],
+          [Number(c.unitId), targetId, req.user!.id, 'Kullanıcı hesabı silindiği için görev sonlandırıldı.'],
         );
       }
+      if (coordRows.length > 0) {
+        await tx.run('DELETE FROM active_unit_coordinators WHERE user_id = ?', [targetId]);
+      }
+
+      // Clear independent Executive Board membership and reset chairperson if needed
+      await tx.run(
+        "UPDATE executive_board_members SET is_active = 0, removed_by = ?, removed_at = ?, notes = 'Kullanıcı hesabı silindi.' WHERE user_id = ? AND is_active = 1",
+        [req.user!.id, utcNowSql(), targetId],
+      );
+      await tx.run(
+        "UPDATE executive_board_settings SET chairperson_user_id = NULL, chairperson_source = 'secretary_general_default', updated_at = ? WHERE id = 1 AND chairperson_user_id = ?",
+        [utcNowSql(), targetId],
+      );
+
       const respRows = await tx.query<{ unitId: number }>(
         'SELECT unit_id AS unitId FROM active_unit_responsibles WHERE user_id = ?',
         [targetId],
@@ -1158,18 +1571,28 @@ export function createOrganizationRouter(): Router {
 
       await dbClient.transaction(async (tx) => {
         await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [targetId]);
-        const coordRow = await tx.get<{ unitId: number }>(
+        const coordRows = await tx.query<{ unitId: number }>(
           'SELECT unit_id AS unitId FROM active_unit_coordinators WHERE user_id = ?',
           [targetId],
         );
-        if (coordRow) {
-          await tx.run('DELETE FROM active_unit_coordinators WHERE user_id = ?', [targetId]);
+        for (const c of coordRows) {
           await tx.run(
             `INSERT INTO unit_office_assignment_history (unit_id, user_id, office_type, action, performed_by, notes)
              VALUES (?, ?, 'coordinator', 'removed', ?, ?)`,
-            [Number(coordRow.unitId), targetId, req.user!.id, 'Kullanıcı ayrılanlar arşivine alındığı için görev sonlandırıldı.'],
+            [Number(c.unitId), targetId, req.user!.id, 'Kullanıcı ayrılanlar arşivine alındığı için görev sonlandırıldı.'],
           );
         }
+        if (coordRows.length > 0) {
+          await tx.run('DELETE FROM active_unit_coordinators WHERE user_id = ?', [targetId]);
+        }
+        await tx.run(
+          "UPDATE executive_board_members SET is_active = 0, removed_by = ?, removed_at = ?, notes = 'Kullanıcı arşive alındı.' WHERE user_id = ? AND is_active = 1",
+          [req.user!.id, nowSql, targetId],
+        );
+        await tx.run(
+          "UPDATE executive_board_settings SET chairperson_user_id = NULL, chairperson_source = 'secretary_general_default', updated_at = ? WHERE id = 1 AND chairperson_user_id = ?",
+          [nowSql, targetId],
+        );
         const respRows = await tx.query<{ unitId: number }>(
           'SELECT unit_id AS unitId FROM active_unit_responsibles WHERE user_id = ?',
           [targetId],
@@ -1683,8 +2106,8 @@ export function createOrganizationRouter(): Router {
         'SELECT id, name, is_active AS isActive FROM units WHERE id = ?',
         [unitId],
       ),
-      dbClient.get<{ id: number; fullName: string }>(
-        'SELECT id, full_name AS fullName FROM users WHERE id = ? AND is_active = 1',
+      dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
+        'SELECT id, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ? AND is_active = 1',
         [candidateUserId],
       ),
       getGovernanceSnapshotAsync(),
@@ -1694,24 +2117,23 @@ export function createOrganizationRouter(): Router {
       return res.status(400).json({ error: 'Yalnızca aktif koordinatörlüklere koordinatör atanabilir.' });
     }
     if (!candidate) return res.status(404).json({ error: 'Seçilen kullanıcı bulunamadı.' });
+    if (candidate.globalRole === 'advisory_board' || candidate.globalRole === 'external_collaborator') {
+      return res.status(400).json({
+        error: 'Bağımsız Danışma Kurulu üyeleri ve dış iş birlikçiler birim koordinatörü olarak atanamaz.',
+      });
+    }
 
     const validation = validateCoordinatorAppointment(snapshot, unitId, candidateUserId, true);
     if (!validation.allowed) {
       return res.status(409).json({ error: validation.reason });
     }
 
-    try {
-      await assignCoordinator(req.user!, unitId, unit.name, candidateUserId, candidate.fullName, true);
-      await writeAuditLogAsync(req.user!, 'coordinator_appointed', 'unit', unitId, {
-        candidateUserId,
-        candidateName: candidate.fullName,
-      });
-      return res.json({ ok: true });
-    } catch {
-      return res.status(409).json({
-        error: 'Veritabanı bütünlük kuralı: Bir kişi aynı anda yalnızca bir birimin aktif koordinatörü olabilir.',
-      });
-    }
+    await assignCoordinator(req.user!, unitId, unit.name, candidateUserId, candidate.fullName, true);
+    await writeAuditLogAsync(req.user!, 'coordinator_appointed', 'unit', unitId, {
+      candidateUserId,
+      candidateName: candidate.fullName,
+    });
+    return res.json({ ok: true });
   });
 
   router.delete('/units/:id/coordinator', requireAuth, async (req: AuthedRequest, res) => {
@@ -1774,8 +2196,8 @@ export function createOrganizationRouter(): Router {
         'SELECT id, name, is_active AS isActive FROM units WHERE id = ?',
         [unitId],
       ),
-      dbClient.get<{ id: number; fullName: string }>(
-        'SELECT id, full_name AS fullName FROM users WHERE id = ? AND is_active = 1',
+      dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
+        'SELECT id, full_name AS fullName, global_role AS globalRole FROM users WHERE id = ? AND is_active = 1',
         [candidateUserId],
       ),
       getGovernanceSnapshotAsync(),
@@ -1785,22 +2207,21 @@ export function createOrganizationRouter(): Router {
       return res.status(400).json({ error: 'Yalnızca aktif koordinatörlüklere koordinatör atanabilir.' });
     }
     if (!candidate) return res.status(404).json({ error: 'Seçilen kullanıcı bulunamadı.' });
+    if (candidate.globalRole === 'advisory_board' || candidate.globalRole === 'external_collaborator') {
+      return res.status(400).json({
+        error: 'Bağımsız Danışma Kurulu üyeleri ve dış iş birlikçiler birim koordinatörü olarak atanamaz.',
+      });
+    }
 
     const validation = validateCoordinatorAppointment(snapshot, unitId, candidateUserId, true);
     if (!validation.allowed) return res.status(409).json({ error: validation.reason });
 
-    try {
-      await assignCoordinator(req.user!, unitId, unit.name, candidateUserId, candidate.fullName, false);
-      await writeAuditLogAsync(req.user!, 'coordinator_appointed', 'unit', unitId, {
-        candidateUserId,
-        candidateName: candidate.fullName,
-      });
-      return res.json({ ok: true });
-    } catch {
-      return res.status(409).json({
-        error: 'Veritabanı bütünlük kuralı: Bir kişi aynı anda yalnızca bir birimin aktif koordinatörü olabilir.',
-      });
-    }
+    await assignCoordinator(req.user!, unitId, unit.name, candidateUserId, candidate.fullName, false);
+    await writeAuditLogAsync(req.user!, 'coordinator_appointed', 'unit', unitId, {
+      candidateUserId,
+      candidateName: candidate.fullName,
+    });
+    return res.json({ ok: true });
   });
 
   const assignResponsible = async (
@@ -2189,7 +2610,322 @@ export function createOrganizationRouter(): Router {
     });
   });
 
+  // ============================================================================
+  // STAGE 1A: EXECUTIVE BOARD MEMBERSHIP & ASSIGNABLE CHAIRPERSON MANAGEMENT
+  // ============================================================================
+  router.get('/executive-board', async (req: AuthedRequest, res) => {
+    const showEmails = canViewFullUserDirectory(req.authz!);
+    const [roster, history] = await Promise.all([
+      buildExecutiveBoardRosterAsync(showEmails),
+      dbClient
+        .query<{
+          id: number;
+          userId: number;
+          userName: string;
+          action: string;
+          performedByName: string;
+          notes: string;
+          createdAt: string;
+        }>(
+          `SELECT h.id, h.user_id AS userId, u.full_name AS userName, h.action,
+                  p.full_name AS performedByName, COALESCE(h.notes, '') AS notes, h.created_at AS createdAt
+           FROM executive_board_membership_history h
+           JOIN users u ON u.id = h.user_id
+           JOIN users p ON p.id = h.performed_by
+           ORDER BY h.id DESC
+           LIMIT 40`,
+        )
+        .catch(() => []),
+    ]);
+
+    return res.json({
+      ...roster,
+      canManageBoard: canManageExecutiveBoardRoster(req.user!).allowed,
+      history,
+    });
+  });
+
+  router.post('/executive-board/members', async (req: AuthedRequest, res) => {
+    const authCheck = canManageExecutiveBoardRoster(req.user!);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.reason });
+    }
+
+    const candidateUserId = Number(req.body?.userId);
+    if (!Number.isInteger(candidateUserId) || candidateUserId <= 0) {
+      return res.status(400).json({ error: 'Yürütme Kurulu üyesi olarak atanacak geçerli bir kullanıcı seçilmelidir.' });
+    }
+
+    const seatTitle = String(req.body?.seatTitle || 'Yürütme Kurulu Üyesi').trim().slice(0, 160) || 'Yürütme Kurulu Üyesi';
+    const notes = String(req.body?.notes || '').trim().slice(0, 400);
+
+    const [candidate, snapshot] = await Promise.all([
+      dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole; isActive: number }>(
+        'SELECT id, full_name AS fullName, global_role AS globalRole, is_active AS isActive FROM users WHERE id = ?',
+        [candidateUserId],
+      ),
+      getGovernanceSnapshotAsync(),
+    ]);
+
+    if (!candidate) {
+      return res.status(404).json({ error: 'Seçilen kullanıcı bulunamadı.' });
+    }
+
+    const check = validateExecutiveBoardMemberCandidate(
+      { id: Number(candidate.id), globalRole: candidate.globalRole, isActive: Boolean(candidate.isActive) },
+      snapshot,
+    );
+    if (!check.allowed) {
+      return res.status(400).json({ error: check.reason });
+    }
+
+    const nowSql = utcNowSql();
+    await dbClient.transaction(async (tx) => {
+      const existing = await tx.get<{ id: number }>('SELECT id FROM executive_board_members WHERE user_id = ?', [
+        candidateUserId,
+      ]);
+      if (existing) {
+        await tx.run(
+          `UPDATE executive_board_members
+           SET is_active = 1, membership_type = 'appointed', seat_title = ?, appointed_by = ?, appointed_at = ?,
+               removed_by = NULL, removed_at = NULL, notes = ?
+           WHERE user_id = ?`,
+          [seatTitle, req.user!.id, nowSql, notes, candidateUserId],
+        );
+      } else {
+        await tx.run(
+          `INSERT INTO executive_board_members (user_id, membership_type, seat_title, is_active, appointed_by, appointed_at, notes)
+           VALUES (?, 'appointed', ?, 1, ?, ?, ?)`,
+          [candidateUserId, seatTitle, req.user!.id, nowSql, notes],
+        );
+      }
+
+      await tx.run(
+        `INSERT INTO executive_board_membership_history (user_id, action, performed_by, notes)
+         VALUES (?, 'appointed', ?, ?)`,
+        [candidateUserId, req.user!.id, notes || `${seatTitle} olarak Yürütme Kuruluna atandı.`],
+      );
+
+      await tx.run(
+        'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
+        [
+          candidateUserId,
+          'governance',
+          'Yürütme Kurulu Üyeliği Ataması',
+          `${seatTitle} olarak Yürütme Kuruluna atandınız.`,
+          '/governance',
+        ],
+      );
+    });
+
+    await writeAuditLogAsync(req.user!, 'executive_board_member_appointed', 'executive_board', candidateUserId, {
+      candidateUserId,
+      candidateName: candidate.fullName,
+      seatTitle,
+      notes,
+    });
+
+    return res.status(201).json({
+      ok: true,
+      message: `${candidate.fullName} Yürütme Kurulu üyesi olarak atandı.`,
+    });
+  });
+
+  router.delete('/executive-board/members/:userId', async (req: AuthedRequest, res) => {
+    const authCheck = canManageExecutiveBoardRoster(req.user!);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.reason });
+    }
+
+    const targetUserId = Number(req.params.userId);
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const existing = await dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole }>(
+      `SELECT e.id, u.full_name AS fullName, u.global_role AS globalRole
+       FROM executive_board_members e
+       JOIN users u ON u.id = e.user_id
+       WHERE e.user_id = ? AND e.is_active = 1`,
+      [targetUserId],
+    );
+    if (!existing) {
+      return res.status(404).json({ error: 'Bu kullanıcı için aktif atanmış Yürütme Kurulu üyeliği bulunamadı.' });
+    }
+
+    const notes = String(req.body?.notes || req.query?.notes || 'Atanmış Yürütme Kurulu üyeliği sonlandırıldı.')
+      .trim()
+      .slice(0, 400);
+    const nowSql = utcNowSql();
+
+    await dbClient.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE executive_board_members
+         SET is_active = 0, removed_by = ?, removed_at = ?, notes = ?
+         WHERE user_id = ?`,
+        [req.user!.id, nowSql, notes, targetUserId],
+      );
+
+      await tx.run(
+        `INSERT INTO executive_board_membership_history (user_id, action, performed_by, notes)
+         VALUES (?, 'removed', ?, ?)`,
+        [targetUserId, req.user!.id, notes],
+      );
+
+      // If this member was assigned Chair and is not otherwise a natural board member, reset Chair safely to default
+      const coordCheck = await tx.get<{ unitId: number }>(
+        'SELECT unit_id AS unitId FROM active_unit_coordinators WHERE user_id = ? LIMIT 1',
+        [targetUserId],
+      );
+      const stillNaturalMember =
+        existing.globalRole === 'general_artistic_director' ||
+        existing.globalRole === 'secretary_general' ||
+        Boolean(coordCheck);
+
+      if (!stillNaturalMember) {
+        const chairRow = await tx.get<{ chairpersonUserId: number | null }>(
+          'SELECT chairperson_user_id AS chairpersonUserId FROM executive_board_settings WHERE id = 1',
+        );
+        if (chairRow && Number(chairRow.chairpersonUserId) === targetUserId) {
+          await tx.run(
+            `UPDATE executive_board_settings
+             SET chairperson_user_id = NULL, chairperson_source = 'secretary_general_default',
+                 chairperson_assigned_by = ?, chairperson_assigned_at = ?, updated_at = ?
+             WHERE id = 1`,
+            [req.user!.id, nowSql, nowSql],
+          );
+          await tx.run(
+            `INSERT INTO executive_board_membership_history (user_id, action, performed_by, notes)
+             VALUES (?, 'chair_reset_default', ?, ?)`,
+            [targetUserId, req.user!.id, 'Kurul üyeliği sona erdiği için başkanlık varsayılan Genel Sekreterliğe döndürüldü.'],
+          );
+        }
+      }
+    });
+
+    await writeAuditLogAsync(req.user!, 'executive_board_member_removed', 'executive_board', targetUserId, {
+      targetUserId,
+      targetName: existing.fullName,
+      notes,
+    });
+
+    return res.json({
+      ok: true,
+      message: `${existing.fullName} atanmış Yürütme Kurulu üyeliğinden çıkarıldı.`,
+    });
+  });
+
+  router.put('/executive-board/chair', async (req: AuthedRequest, res) => {
+    const authCheck = canManageExecutiveBoardRoster(req.user!);
+    if (!authCheck.allowed) {
+      return res.status(403).json({ error: authCheck.reason });
+    }
+
+    const rawUserId = req.body?.userId;
+    const notes = String(req.body?.notes || '').trim().slice(0, 400);
+    const nowSql = utcNowSql();
+
+    // Reset chairperson back to default (Secretary General)
+    if (rawUserId === null || rawUserId === '' || rawUserId === undefined) {
+      await dbClient.transaction(async (tx) => {
+        await tx.run(
+          `INSERT OR IGNORE INTO executive_board_settings (id, chairperson_source) VALUES (1, 'secretary_general_default')`,
+        );
+        await tx.run(
+          `UPDATE executive_board_settings
+           SET chairperson_user_id = NULL, chairperson_source = 'secretary_general_default',
+               chairperson_assigned_by = ?, chairperson_assigned_at = ?, updated_at = ?
+           WHERE id = 1`,
+          [req.user!.id, nowSql, nowSql],
+        );
+        await tx.run(
+          `INSERT INTO executive_board_membership_history (user_id, action, performed_by, notes)
+           VALUES (?, 'chair_reset_default', ?, ?)`,
+          [req.user!.id, req.user!.id, notes || 'Yürütme Kurulu başkanlığı varsayılan Genel Sekreterliğe döndürüldü.'],
+        );
+      });
+
+      await writeAuditLogAsync(req.user!, 'executive_board_chair_reset', 'executive_board', 1, {
+        source: 'secretary_general_default',
+        notes,
+      });
+
+      return res.json({
+        ok: true,
+        source: 'secretary_general_default',
+        message: 'Yürütme Kurulu başkanlığı varsayılan Genel Sekreterlik görevine döndürüldü.',
+      });
+    }
+
+    const candidateUserId = Number(rawUserId);
+    if (!Number.isInteger(candidateUserId) || candidateUserId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    }
+
+    const [candidate, snapshot] = await Promise.all([
+      dbClient.get<{ id: number; fullName: string; globalRole: GlobalRole; isActive: number }>(
+        'SELECT id, full_name AS fullName, global_role AS globalRole, is_active AS isActive FROM users WHERE id = ?',
+        [candidateUserId],
+      ),
+      getGovernanceSnapshotAsync(),
+    ]);
+
+    if (!candidate) {
+      return res.status(404).json({ error: 'Seçilen kullanıcı bulunamadı.' });
+    }
+
+    const check = validateBoardChairpersonAssignment(
+      { id: Number(candidate.id), globalRole: candidate.globalRole, isActive: Boolean(candidate.isActive) },
+      snapshot,
+    );
+    if (!check.allowed) {
+      return res.status(400).json({ error: check.reason });
+    }
+
+    await dbClient.transaction(async (tx) => {
+      await tx.run(
+        `INSERT OR IGNORE INTO executive_board_settings (id, chairperson_source) VALUES (1, 'assigned')`,
+      );
+      await tx.run(
+        `UPDATE executive_board_settings
+         SET chairperson_user_id = ?, chairperson_source = 'assigned',
+             chairperson_assigned_by = ?, chairperson_assigned_at = ?, updated_at = ?
+         WHERE id = 1`,
+        [candidateUserId, req.user!.id, nowSql, nowSql],
+      );
+      await tx.run(
+        `INSERT INTO executive_board_membership_history (user_id, action, performed_by, notes)
+         VALUES (?, 'chair_assigned', ?, ?)`,
+        [candidateUserId, req.user!.id, notes || `${candidate.fullName} Yürütme Kurulu Başkanı olarak atandı.`],
+      );
+      await tx.run(
+        'INSERT INTO notifications (user_id, category, title, message, link_path) VALUES (?, ?, ?, ?, ?)',
+        [
+          candidateUserId,
+          'governance',
+          'Yürütme Kurulu Başkanlığı Ataması',
+          'Yürütme Kurulu Başkanı olarak görevlendirildiniz.',
+          '/governance',
+        ],
+      );
+    });
+
+    await writeAuditLogAsync(req.user!, 'executive_board_chair_assigned', 'executive_board', candidateUserId, {
+      chairpersonUserId: candidateUserId,
+      chairpersonName: candidate.fullName,
+      notes,
+    });
+
+    return res.json({
+      ok: true,
+      chairpersonUserId: candidateUserId,
+      source: 'assigned',
+      message: `${candidate.fullName} Yürütme Kurulu Başkanı olarak atandı.`,
+    });
+  });
+
   void getUserUnitIds;
+  void isExecutiveBoardMember;
 
   return router;
 }

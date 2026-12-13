@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import type { MailMessageRecord, UnitRecord } from '../domain/types.ts';
 import { apiRequest, downloadAuthenticatedFile, formatFileSize, formatIstanbulDate } from '../lib/api.ts';
+import { DelegatedMailboxPanel } from './DelegatedMailboxPanel.tsx';
 
 interface MailCenterWorkspaceProps {
   units: UnitRecord[];
+  users?: { id: number; fullName: string; email: string; globalRole: string }[];
   /** When embedded inside a Coordination Unit workspace, strictly scopes queries & compose to that unit */
   lockedUnitId?: number;
   lockedUnitName?: string;
@@ -32,6 +34,7 @@ interface MailCenterWorkspaceProps {
 
 export function MailCenterWorkspace({
   units,
+  users = [],
   lockedUnitId,
   lockedUnitName,
   lockedMailboxEmail,
@@ -352,6 +355,17 @@ export function MailCenterWorkspace({
           </button>
         </div>
       </header>
+
+      {!lockedUnitId && (
+        <DelegatedMailboxPanel
+          selectedMailbox={mailboxEmail}
+          onSelectMailbox={(email) => {
+            setMailboxEmail(email);
+            setActiveMailboxLabel(email);
+          }}
+          users={users}
+        />
+      )}
 
       {/* Honest Hostinger Mail status banner */}
       <div className="p-3.5 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9] dark:bg-[#111622] text-xs flex items-start gap-2.5 text-[#434655] dark:text-slate-300">

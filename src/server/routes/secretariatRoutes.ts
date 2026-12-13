@@ -1,21 +1,35 @@
 import type { Router } from 'express';
-import { canAccessExecutiveBoard } from '../../domain/governance.ts';
-import { buildResolutionRefCode } from '../../domain/tasks.ts';
+import { canAccessExecutiveBoard, isExecutiveBoardMember } from '../../domain/governance.ts';
+import { buildResolutionRefCode, buildTaskCode } from '../../domain/tasks.ts';
+import {
+  computeResolutionExecutionSummary,
+  evaluateBoardVoting,
+  type BoardVoteChoice,
+} from '../../domain/boardVoting.ts';
 import {
   canAccessApproval,
   canAccessMeeting,
   canAccessResolution,
+  canAccessTask,
+  canAccessUnitWorkspace,
   canCreateMeeting,
+  canCreateTaskInUnit,
+  canDecideApproval,
+  canViewFullUserDirectory,
   hasUnitPermission,
   isExecutive,
 } from '../../domain/authorization.ts';
-import { dbClient, writeAuditLogAsync } from '../db.ts';
+import { createDedupedNotificationAsync, dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { safeJsonParse } from '../security.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
-
-import { buildTaskCode } from '../../domain/tasks.ts';
+import { buildExecutiveBoardRosterAsync } from './organizationRoutes.ts';
+import {
+  getBoardVotingPolicyAsync,
+  getEligibleBoardRosterAsync,
+  isBoardChairOrExecAsync,
+} from './boardVotingRoutes.ts';
 
 function isSafeMeetingUrl(raw: string): boolean {
   if (!raw) return true;
@@ -30,93 +44,10 @@ function isSafeMeetingUrl(raw: string): boolean {
 export function createSecretariatRouter(): Router {
   const router = createAsyncRouter();
 
-  // Dynamic Executive Board Members (Chair = active Secretary General + all active Unit Coordinators)
-  router.get('/secretariat/board-members', requireAuth, async (_req: AuthedRequest, res) => {
-    const [chair, gad, coordinators] = await Promise.all([
-      dbClient.get<{ id: number; fullName: string; title: string; globalRole: string }>(
-        `SELECT id, full_name AS fullName, title, global_role AS globalRole
-         FROM users WHERE global_role = 'secretary_general' AND is_active = 1 ORDER BY id ASC LIMIT 1`,
-      ),
-      dbClient.get<{ id: number; fullName: string; title: string; globalRole: string }>(
-        `SELECT id, full_name AS fullName, title, global_role AS globalRole
-         FROM users WHERE global_role = 'general_artistic_director' AND is_active = 1 ORDER BY id ASC LIMIT 1`,
-      ),
-      dbClient.query<{
-        userId: number;
-        fullName: string;
-        title: string;
-        globalRole: string;
-        unitId: number;
-        unitName: string;
-        unitSlug: string;
-        assignedAt: string;
-      }>(
-        `SELECT u.id AS userId, u.full_name AS fullName, u.title, u.global_role AS globalRole,
-                un.id AS unitId, un.name AS unitName, un.slug AS unitSlug, c.assigned_at AS assignedAt
-         FROM active_unit_coordinators c
-         JOIN users u ON u.id = c.user_id AND u.is_active = 1
-         JOIN units un ON un.id = c.unit_id AND un.is_active = 1
-         ORDER BY un.sort_order ASC, un.id ASC`,
-      ),
-    ]);
-
-    const members: Array<{
-      userId: number;
-      fullName: string;
-      title: string;
-      globalRole: string;
-      unitId: number | null;
-      unitName: string | null;
-      boardRole: string;
-    }> = [];
-    if (chair) {
-      members.push({
-        userId: Number(chair.id),
-        fullName: chair.fullName,
-        title: chair.title,
-        globalRole: chair.globalRole,
-        unitId: null,
-        unitName: null,
-        boardRole: 'Yürütme Kurulu Başkanı (Genel Sekreter)',
-      });
-    }
-    if (gad && (!chair || Number(gad.id) !== Number(chair.id))) {
-      members.push({
-        userId: Number(gad.id),
-        fullName: gad.fullName,
-        title: gad.title,
-        globalRole: gad.globalRole,
-        unitId: null,
-        unitName: null,
-        boardRole: 'Genel Sanat Yönetmeni (Doğal Üye)',
-      });
-    }
-    for (const c of coordinators) {
-      members.push({
-        userId: Number(c.userId),
-        fullName: c.fullName,
-        title: c.title,
-        globalRole: c.globalRole,
-        unitId: Number(c.unitId),
-        unitName: c.unitName,
-        boardRole: `${c.unitName} Koordinatörü`,
-      });
-    }
-
-    return res.json({
-      chair: chair || null,
-      generalArtisticDirector: gad || null,
-      coordinators,
-      members,
-      governanceRule:
-        'Yürütme Kurulu, Genel Sekreter başkanlığında tüm aktif Birim Koordinatörlerinden oluşur (atanan koordinatörler otomatik senkronize edilir).',
-      recurrencePolicy: {
-        cadence: 'Ayda 2 kez (Her ayın 2. ve 4. Pazartesi akşamı)',
-        defaultDurationMinutes: 60,
-        rrule: 'FREQ=MONTHLY;BYDAY=2MO,4MO',
-        timeConfigurableNote: 'Başlangıç saati Genel Sekreter tarafından belirlenir.',
-      },
-    });
+  // Dynamic Executive Board Members (assignable Chair + GAD + SG + multi-unit Coordinators + independent appointed members)
+  router.get('/secretariat/board-members', requireAuth, async (req: AuthedRequest, res) => {
+    const roster = await buildExecutiveBoardRosterAsync(canViewFullUserDirectory(req.authz!));
+    return res.json(roster);
   });
 
   // Meetings (strict filtering by meetingType & unit membership)
@@ -147,6 +78,47 @@ export function createSecretariatRouter(): Router {
        ORDER BY m.scheduled_at DESC`,
     );
 
+    const meetingTasksRows = await dbClient.query<any>(
+      `SELECT t.id, t.code, t.title, t.status, t.priority, t.meeting_id AS meetingId,
+              t.project_id AS projectId, t.unit_id AS unitId,
+              t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+              au.full_name AS assigneeName, t.due_date AS dueDate, t.is_cross_unit AS isCrossUnit
+       FROM tasks t
+       LEFT JOIN users au ON au.id = t.assignee_id
+       WHERE t.meeting_id IS NOT NULL
+       ORDER BY CASE t.status WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 1 END,
+                t.due_date ASC, t.id DESC`,
+    );
+
+    const tasksByMeeting = new Map<number, any[]>();
+    for (const t of meetingTasksRows) {
+      if (
+        !canAccessTask(authz, {
+          unitId: t.unitId !== null ? Number(t.unitId) : null,
+          creatorId: Number(t.creatorId),
+          assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+          isCrossUnit: Boolean(t.isCrossUnit),
+        })
+      ) {
+        continue;
+      }
+      const mid = Number(t.meetingId);
+      const list = tasksByMeeting.get(mid) || [];
+      list.push({
+        id: Number(t.id),
+        code: t.code,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        meetingId: mid,
+        projectId: t.projectId !== null && t.projectId !== undefined ? Number(t.projectId) : null,
+        assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+        assigneeName: t.assigneeName || null,
+        dueDate: t.dueDate || null,
+      });
+      tasksByMeeting.set(mid, list);
+    }
+
     const allowed = rows
       .filter((m) =>
         canAccessMeeting(authz, {
@@ -159,9 +131,11 @@ export function createSecretariatRouter(): Router {
       .filter((m) => (typeFilter ? m.meetingType === typeFilter : true))
       .map((m) => ({
         ...m,
+        id: Number(m.id),
         durationMinutes: Number(m.durationMinutes || 60),
         agenda: safeJsonParse<string[]>(m.agendaJson, []),
         attendees: safeJsonParse<{ userId?: number; name: string; status?: string }[]>(m.attendeesJson, []),
+        linkedTasks: tasksByMeeting.get(Number(m.id)) || [],
       }));
 
     res.json({ meetings: allowed });
@@ -194,7 +168,11 @@ export function createSecretariatRouter(): Router {
       return res.status(400).json({ error: 'Google Meet ve Google Docs bağlantıları geçerli HTTPS adresleri olmalıdır.' });
     }
 
-    const check = canCreateMeeting(req.authz!, finalType, numericUnitId);
+    const isChairOrExec = await isBoardChairOrExecAsync(req);
+    const check =
+      finalType === 'executive_board' && isChairOrExec
+        ? { allowed: true }
+        : canCreateMeeting(req.authz!, finalType, numericUnitId);
     if (!check.allowed) {
       return res.status(403).json({ error: check.reason });
     }
@@ -246,8 +224,10 @@ export function createSecretariatRouter(): Router {
     );
     if (!existing) return res.status(404).json({ error: 'Toplantı kaydı bulunamadı.' });
 
+    const isChairOrExec = await isBoardChairOrExecAsync(req);
     const canEdit =
       isExecutive(req.user!) ||
+      (existing.meetingType === 'executive_board' && isChairOrExec) ||
       Number(existing.createdBy) === req.user!.id ||
       (existing.unitId !== null && hasUnitPermission(req.authz!, Number(existing.unitId), 'edit_minutes'));
 
@@ -325,12 +305,66 @@ export function createSecretariatRouter(): Router {
     if (!existing) return res.status(404).json({ error: 'Toplantı kaydı bulunamadı.' });
     const canDelete = isExecutive(req.user!) || Number(existing.createdBy) === req.user!.id;
     if (!canDelete) return res.status(403).json({ error: 'Bu toplantıyı silme yetkiniz yok.' });
+    // Preserve tasks created from this meeting (ON DELETE SET NULL behavior across SQLite & MySQL)
+    await dbClient.run('UPDATE tasks SET meeting_id = NULL WHERE meeting_id = ?', [id]);
     await dbClient.run('DELETE FROM board_meetings WHERE id = ?', [id]);
     await writeAuditLogAsync(req.user!, 'meeting_deleted', 'board_meeting', id, {});
     return res.json({ ok: true });
   });
 
-  // Convert a meeting action item into a real persisted task
+  router.get('/meetings/:id/tasks', requireAuth, async (req: AuthedRequest, res) => {
+    const meetingId = Number(req.params.id);
+    const meeting = await dbClient.get<{ id: number; unitId: number | null; meetingType: string; createdBy: number }>(
+      'SELECT id, unit_id AS unitId, meeting_type AS meetingType, created_by AS createdBy FROM board_meetings WHERE id = ?',
+      [meetingId],
+    );
+    if (!meeting) return res.status(404).json({ error: 'Toplantı bulunamadı.' });
+    if (
+      !canAccessMeeting(req.authz!, {
+        meetingType: meeting.meetingType,
+        unitId: meeting.unitId !== null ? Number(meeting.unitId) : null,
+        createdBy: Number(meeting.createdBy),
+      })
+    ) {
+      return res.status(403).json({ error: 'Bu toplantının görevlerini görüntüleme yetkiniz yok.' });
+    }
+    const rows = await dbClient.query<any>(
+      `SELECT t.id, t.code, t.title, t.status, t.priority, t.meeting_id AS meetingId,
+              t.project_id AS projectId, t.unit_id AS unitId,
+              t.creator_id AS creatorId, t.assignee_id AS assigneeId,
+              au.full_name AS assigneeName, t.due_date AS dueDate, t.is_cross_unit AS isCrossUnit
+       FROM tasks t
+       LEFT JOIN users au ON au.id = t.assignee_id
+       WHERE t.meeting_id = ?
+       ORDER BY CASE t.status WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 1 END,
+                t.due_date ASC, t.id DESC`,
+      [meetingId],
+    );
+    const tasks = rows
+      .filter((t) =>
+        canAccessTask(req.authz!, {
+          unitId: t.unitId !== null ? Number(t.unitId) : null,
+          creatorId: Number(t.creatorId),
+          assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+          isCrossUnit: Boolean(t.isCrossUnit),
+        }),
+      )
+      .map((t) => ({
+        id: Number(t.id),
+        code: t.code,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        meetingId: Number(t.meetingId),
+        projectId: t.projectId !== null && t.projectId !== undefined ? Number(t.projectId) : null,
+        assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+        assigneeName: t.assigneeName || null,
+        dueDate: t.dueDate || null,
+      }));
+    return res.json({ tasks });
+  });
+
+  // Convert a meeting action item into a real persisted task linked via tasks.meeting_id FK
   router.post('/meetings/:id/action-to-task', requireAuth, async (req: AuthedRequest, res) => {
     const meetingId = Number(req.params.id);
     const meeting = await dbClient.get<{ id: number; title: string; unitId: number | null; meetingType: string; createdBy: number }>(
@@ -348,51 +382,167 @@ export function createSecretariatRouter(): Router {
       return res.status(403).json({ error: 'Bu toplantıdan görev oluşturma yetkiniz yok.' });
     }
 
-    const { actionTitle, title, assigneeId = null, dueDate = null, priority = 'normal' } = req.body ?? {};
+    const {
+      actionTitle,
+      title,
+      assigneeId = null,
+      dueDate = null,
+      priority = 'normal',
+      projectId = null,
+      eventId = null,
+      unitId = null,
+    } = req.body ?? {};
     const finalTitle = String(actionTitle ?? title ?? '').trim();
     if (finalTitle.length < 2) {
       return res.status(400).json({ error: 'Aksiyon görevi başlığı zorunludur.' });
     }
 
+    const targetUnitId = unitId ? Number(unitId) : meeting.unitId !== null ? Number(meeting.unitId) : null;
+    const createCheck = canCreateTaskInUnit(req.authz!, targetUnitId);
+    if (!createCheck.allowed) {
+      return res.status(403).json({ error: createCheck.reason });
+    }
+
+    let resolvedProjectId: number | null = null;
+    let resolvedProjectName = '';
+    if (projectId !== undefined && projectId !== null && projectId !== '') {
+      const proj = await dbClient.get<{ id: number; title: string; unitId: number | null }>(
+        'SELECT id, title, unit_id AS unitId FROM projects WHERE id = ?',
+        [Number(projectId)],
+      );
+      if (!proj) return res.status(404).json({ error: 'Bağlanmak istenen proje bulunamadı.' });
+      if (
+        !isExecutive(req.user!) &&
+        proj.unitId !== null &&
+        !canAccessUnitWorkspace(req.authz!, Number(proj.unitId))
+      ) {
+        return res.status(403).json({ error: 'Bu projeye görev bağlama yetkiniz yok.' });
+      }
+      resolvedProjectId = Number(proj.id);
+      resolvedProjectName = proj.title;
+    }
+
+    let resolvedEventId: number | null = null;
+    let resolvedEventName = '';
+    if (eventId !== undefined && eventId !== null && eventId !== '') {
+      const ev = await dbClient.get<{ id: number; title: string; unitId: number | null }>(
+        'SELECT id, title, unit_id AS unitId FROM events WHERE id = ?',
+        [Number(eventId)],
+      );
+      if (!ev) return res.status(404).json({ error: 'Bağlanmak istenen etkinlik bulunamadı.' });
+      if (
+        !isExecutive(req.user!) &&
+        ev.unitId !== null &&
+        !canAccessUnitWorkspace(req.authz!, Number(ev.unitId))
+      ) {
+        return res.status(403).json({ error: 'Bu etkinliğe görev bağlama yetkiniz yok.' });
+      }
+      resolvedEventId = Number(ev.id);
+      resolvedEventName = ev.title;
+    }
+
+    const finalAssigneeId = assigneeId ? Number(assigneeId) : req.user!.id;
     const maxRow = await dbClient.get<{ m: number }>('SELECT COALESCE(MAX(id), 0) AS m FROM tasks');
     const code = buildTaskCode(Number(maxRow?.m || 0) + 1);
     const ins = await dbClient.run(
-      `INSERT INTO tasks (code, title, description, status, priority, unit_id, creator_id, assignee_id, due_date)
-       VALUES (?, ?, ?, 'planned', ?, ?, ?, ?, ?)`,
+      `INSERT INTO tasks (code, title, description, status, priority, unit_id, project_id, project_name, meeting_id, event_id, event_name, creator_id, assignee_id, due_date)
+       VALUES (?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         code,
         finalTitle,
         `Toplantı aksiyonu (${meeting.title})`,
         ['low', 'normal', 'high', 'critical'].includes(priority) ? priority : 'normal',
-        meeting.unitId !== null ? Number(meeting.unitId) : null,
+        targetUnitId,
+        resolvedProjectId,
+        resolvedProjectName,
+        meetingId,
+        resolvedEventId,
+        resolvedEventName,
         req.user!.id,
-        assigneeId ? Number(assigneeId) : req.user!.id,
+        finalAssigneeId,
         dueDate || null,
       ],
     );
     const taskId = Number(ins.lastInsertRowid);
-    await writeAuditLogAsync(req.user!, 'meeting_action_to_task', 'task', taskId, { meetingId, code });
-    return res.status(201).json({ id: taskId, code });
+
+    if (finalAssigneeId !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: finalAssigneeId,
+        category: 'task',
+        title: `Toplantı aksiyonu size atandı: ${code}`,
+        message: `${meeting.title} — ${finalTitle}`,
+        linkPath: '/tasks',
+        dedupeKey: `task:meeting-action:${taskId}:u${finalAssigneeId}`,
+      });
+    }
+
+    await writeAuditLogAsync(req.user!, 'meeting_action_to_task', 'task', taskId, {
+      meetingId,
+      projectId: resolvedProjectId,
+      eventId: resolvedEventId,
+      assigneeId: finalAssigneeId,
+      code,
+    });
+    return res.status(201).json({
+      id: taskId,
+      code,
+      meetingId,
+      projectId: resolvedProjectId,
+      eventId: resolvedEventId,
+      assigneeId: finalAssigneeId,
+    });
   });
 
-  // Resolutions (Executive Board & Coordinators & explicit assignee only)
+  // Resolutions (ALL active Executive Board members — including non-coordinator appointed members — & explicit assignee)
   router.get('/resolutions', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
+    const isBoardMember = isExecutiveBoardMember(req.user!, authz.snapshot);
     const canSeeAny =
+      isBoardMember ||
       canAccessExecutiveBoard(req.user!) ||
       authz.snapshot.activeCoordinators.some((c) => c.userId === req.user!.id);
 
-    const rows = await dbClient.query<any>(
-      `SELECT r.id, r.ref_code AS refCode, r.meeting_id AS meetingId, r.decision_date AS decisionDate,
-              r.decision_text AS decisionText, r.responsible_unit_id AS responsibleUnitId,
-              u.name AS responsibleUnitName, r.responsible_user_id AS responsibleUserId,
-              ru.full_name AS responsibleUserName, r.deadline, r.status,
-              r.revision_history_json AS revisionHistoryJson, r.created_at AS createdAt
-       FROM board_resolutions r
-       LEFT JOIN units u ON u.id = r.responsible_unit_id
-       LEFT JOIN users ru ON ru.id = r.responsible_user_id
-       ORDER BY r.decision_date DESC, r.id DESC`,
-    );
+    const [rows, votesRows, linkedTasksRows, policy, rosterInfo, canManageBoard] = await Promise.all([
+      dbClient.query<any>(
+        `SELECT r.id, r.ref_code AS refCode, r.meeting_id AS meetingId, r.decision_date AS decisionDate,
+                COALESCE(r.proposal_title, '') AS proposalTitle,
+                r.decision_text AS decisionText, r.responsible_unit_id AS responsibleUnitId,
+                u.name AS responsibleUnitName, r.responsible_user_id AS responsibleUserId,
+                ru.full_name AS responsibleUserName, r.deadline, r.status,
+                COALESCE(r.voting_status, 'not_started') AS votingStatus,
+                r.voting_opened_at AS votingOpenedAt,
+                r.voting_closes_at AS votingClosesAt,
+                r.voting_closed_at AS votingClosedAt,
+                r.voting_result_summary_json AS votingResultSummaryJson,
+                COALESCE(r.execution_status, 'not_started') AS executionStatus,
+                r.revision_history_json AS revisionHistoryJson, r.created_at AS createdAt
+         FROM board_resolutions r
+         LEFT JOIN units u ON u.id = r.responsible_unit_id
+         LEFT JOIN users ru ON ru.id = r.responsible_user_id
+         ORDER BY r.decision_date DESC, r.id DESC`,
+      ),
+      dbClient.query<any>(
+        `SELECT v.id, v.resolution_id AS resolutionId, v.voter_id AS voterId,
+                u.full_name AS voterName, v.vote, COALESCE(v.vote_weight, 1) AS weight,
+                COALESCE(v.rationale, '') AS rationale, v.voted_at AS castAt
+         FROM board_resolution_votes v
+         JOIN users u ON u.id = v.voter_id
+         ORDER BY v.voted_at ASC`,
+      ),
+      dbClient.query<any>(
+        `SELECT t.id, t.code, t.title, t.status, t.priority, t.resolution_id AS resolutionId,
+                t.resolution_item_key AS resolutionItemKey, t.unit_id AS unitId, u.name AS unitName,
+                t.assignee_id AS assigneeId, au.full_name AS assigneeName, t.due_date AS dueDate
+         FROM tasks t
+         LEFT JOIN units u ON u.id = t.unit_id
+         LEFT JOIN users au ON au.id = t.assignee_id
+         WHERE t.resolution_id IS NOT NULL
+         ORDER BY t.id ASC`,
+      ),
+      getBoardVotingPolicyAsync(),
+      getEligibleBoardRosterAsync(),
+      isBoardChairOrExecAsync(req),
+    ]);
 
     const allowed = rows.filter((r) =>
       canAccessResolution(authz, {
@@ -405,45 +555,141 @@ export function createSecretariatRouter(): Router {
       return res.status(403).json({ error: 'Yürütme Kurulu karar kayıtlarına erişim yetkiniz bulunmamaktadır.' });
     }
 
+    const votesByRes = new Map<number, any[]>();
+    for (const v of votesRows) {
+      const rid = Number(v.resolutionId);
+      const list = votesByRes.get(rid) || [];
+      list.push({
+        id: Number(v.id),
+        voterId: Number(v.voterId),
+        voterName: v.voterName,
+        vote: v.vote as BoardVoteChoice,
+        weight: Number(v.weight || 1),
+        rationale: v.rationale || '',
+        castAt: v.castAt,
+      });
+      votesByRes.set(rid, list);
+    }
+
+    const tasksByRes = new Map<number, any[]>();
+    for (const t of linkedTasksRows) {
+      const rid = Number(t.resolutionId);
+      const list = tasksByRes.get(rid) || [];
+      list.push({
+        id: Number(t.id),
+        code: t.code,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        resolutionItemKey: t.resolutionItemKey || null,
+        unitId: t.unitId !== null ? Number(t.unitId) : null,
+        unitName: t.unitName || null,
+        assigneeId: t.assigneeId !== null ? Number(t.assigneeId) : null,
+        assigneeName: t.assigneeName || null,
+        dueDate: t.dueDate || null,
+      });
+      tasksByRes.set(rid, list);
+    }
+
     res.json({
-      resolutions: allowed.map((r) => ({
-        ...r,
-        revisionHistory: safeJsonParse<{ date: string; note: string }[]>(r.revisionHistoryJson, []),
-      })),
+      votingPolicy: policy,
+      eligibleMemberCount: rosterInfo.eligibleUserIds.length,
+      canManageBoard,
+      isBoardMember,
+      resolutions: allowed.map((r) => {
+        const rid = Number(r.id);
+        const votes = votesByRes.get(rid) || [];
+        const linkedTasks = tasksByRes.get(rid) || [];
+        const storedEval = safeJsonParse<any>(r.votingResultSummaryJson, null);
+        const liveEval = evaluateBoardVoting({
+          policy,
+          eligibleMemberCount: rosterInfo.eligibleUserIds.length,
+          ballots: votes.map((v) => ({ voterId: v.voterId, vote: v.vote, weight: v.weight })),
+          chairpersonUserId: rosterInfo.chairpersonUserId,
+        });
+        const executionSummary = computeResolutionExecutionSummary(linkedTasks);
+        return {
+          ...r,
+          id: rid,
+          votes,
+          myVote: votes.find((v) => v.voterId === req.user!.id)?.vote || null,
+          votingEvaluation: r.votingStatus === 'closed' && storedEval ? storedEval : liveEval,
+          linkedTasks,
+          executionSummary,
+          revisionHistory: safeJsonParse<{ date: string; note: string }[]>(r.revisionHistoryJson, []),
+        };
+      }),
     });
   });
 
   router.post('/resolutions', requireAuth, async (req: AuthedRequest, res) => {
-    if (!canAccessExecutiveBoard(req.user!)) {
-      return res.status(403).json({ error: 'Karar kaydı yalnızca Genel Sanat Yönetmeni ve Genel Sekreter tarafından oluşturulabilir.' });
+    const isBoardMember = isExecutiveBoardMember(req.user!, req.authz!.snapshot);
+    const isChairOrExec = await isBoardChairOrExecAsync(req);
+    if (!isBoardMember) {
+      return res.status(403).json({
+        error: 'Karar önerisi yalnızca aktif Yürütme Kurulu üyeleri tarafından oluşturulabilir.',
+      });
     }
-    const { meetingId, decisionDate, decisionText, responsibleUnitId, responsibleUserId, deadline, status } = req.body ?? {};
+    const {
+      meetingId,
+      decisionDate,
+      proposalTitle = '',
+      decisionText,
+      responsibleUnitId,
+      responsibleUserId,
+      deadline,
+      status,
+    } = req.body ?? {};
     if (!decisionText || String(decisionText).trim().length < 5) {
       return res.status(400).json({ error: 'Karar metni zorunludur.' });
     }
+
+    const allowedResolutionStatuses = new Set(['draft', 'under_review', 'adopted', 'in_progress', 'completed', 'cancelled']);
+    let finalStatus = status && allowedResolutionStatuses.has(String(status)) ? String(status) : 'draft';
+
+    // Non-chair/non-exec EB members may submit proposals (`draft` / `under_review`), never directly adopt
+    if (!isChairOrExec && !['draft', 'under_review'].includes(finalStatus)) {
+      return res.status(403).json({
+        error: 'Kurul üyeleri karar önerisini taslak veya inceleme durumunda açabilir; kesinleştirme oylama ile yapılır.',
+      });
+    }
+
+    // CRITICAL GOVERNANCE GUARD: Cannot mark a proposal as `adopted` until voting policy is explicitly configured
+    if (finalStatus === 'adopted') {
+      const policy = await getBoardVotingPolicyAsync();
+      if (!policy.configured) {
+        return res.status(409).json({
+          error:
+            'Kurul yeter sayı ve karar çoğunluğu kuralları henüz yapılandırılmadığı için öneri doğrudan kesinleşmiş karar olarak kaydedilemez. Önce oylama kurallarını yapılandırın veya taslak olarak kaydedin.',
+          code: 'VOTING_POLICY_UNCONFIGURED',
+        });
+      }
+    }
+
     const year = new Date(decisionDate || Date.now()).getFullYear();
     const countRow = await dbClient.get<{ c: number }>(
       'SELECT COUNT(*) AS c FROM board_resolutions WHERE ref_code LIKE ?',
       [`YK-${year}-%`],
     );
     const refCode = buildResolutionRefCode(year, Number(countRow?.c || 0) + 1);
-    const finalStatus =
-      req.user!.globalRole === 'general_artistic_director' ? status || 'adopted' : 'under_review';
 
     const ins = await dbClient.run(
-      `INSERT INTO board_resolutions (ref_code, meeting_id, decision_date, decision_text, responsible_unit_id, responsible_user_id, deadline, status, revision_history_json, approved_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO board_resolutions
+       (ref_code, meeting_id, decision_date, proposal_title, decision_text, responsible_unit_id, responsible_user_id,
+        deadline, status, voting_status, execution_status, revision_history_json, approved_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_started', 'not_started', ?, ?)`,
       [
         refCode,
         meetingId ? Number(meetingId) : null,
         decisionDate || new Date().toISOString().slice(0, 10),
+        String(proposalTitle || '').trim(),
         String(decisionText).trim(),
         responsibleUnitId ? Number(responsibleUnitId) : null,
         responsibleUserId ? Number(responsibleUserId) : null,
         deadline || null,
         finalStatus,
         JSON.stringify([{ date: new Date().toISOString().slice(0, 10), note: `${req.user!.fullName} tarafından kaydedildi.` }]),
-        req.user!.globalRole === 'general_artistic_director' ? req.user!.id : null,
+        finalStatus === 'adopted' ? req.user!.id : null,
       ],
     );
 
@@ -452,32 +698,61 @@ export function createSecretariatRouter(): Router {
       refCode,
       status: finalStatus,
     });
-    res.status(201).json({ id: resolutionId, refCode });
+    res.status(201).json({ id: resolutionId, refCode, status: finalStatus });
   });
 
   router.patch('/resolutions/:id', requireAuth, async (req: AuthedRequest, res) => {
-    if (!canAccessExecutiveBoard(req.user!)) {
-      return res.status(403).json({ error: 'Karar kaydı güncelleme yetkiniz bulunmamaktadır.' });
+    const isChairOrExec = await isBoardChairOrExecAsync(req);
+    if (!isChairOrExec) {
+      return res.status(403).json({ error: 'Karar kaydı güncelleme yetkisi Kurul Başkanı ve yürütmeye aittir.' });
     }
     const id = Number(req.params.id);
-    const existing = await dbClient.get<{ rev: string }>(
-      'SELECT revision_history_json AS rev FROM board_resolutions WHERE id = ?',
+    const existing = await dbClient.get<{ rev: string; status: string }>(
+      'SELECT revision_history_json AS rev, status FROM board_resolutions WHERE id = ?',
       [id],
     );
     if (!existing) return res.status(404).json({ error: 'Karar bulunamadı.' });
 
-    const { status, note } = req.body ?? {};
+    const { status, note, proposalTitle, responsibleUnitId, responsibleUserId, deadline } = req.body ?? {};
+    if (status === 'adopted' && existing.status !== 'adopted') {
+      const policy = await getBoardVotingPolicyAsync();
+      if (!policy.configured) {
+        return res.status(409).json({
+          error:
+            'Kurul yeter sayı ve karar çoğunluğu kuralları henüz yapılandırılmamıştır. Öneri kesinleşmiş karar olarak onaylanamaz.',
+          code: 'VOTING_POLICY_UNCONFIGURED',
+        });
+      }
+    }
+
     const rev = safeJsonParse<{ date: string; note: string }[]>(existing.rev, []);
     rev.push({
       date: new Date().toISOString().slice(0, 10),
-      note: note ? `${req.user!.fullName}: ${String(note)}` : `${req.user!.fullName} durum güncelledi (${status}).`,
+      note: note ? `${req.user!.fullName}: ${String(note)}` : `${req.user!.fullName} durum güncelledi (${status || existing.status}).`,
     });
 
-    await dbClient.run('UPDATE board_resolutions SET status = COALESCE(?, status), revision_history_json = ? WHERE id = ?', [
-      status || null,
-      JSON.stringify(rev),
-      id,
-    ]);
+    await dbClient.run(
+      `UPDATE board_resolutions
+       SET status = COALESCE(?, status),
+           proposal_title = COALESCE(?, proposal_title),
+           responsible_unit_id = CASE WHEN ? = 1 THEN ? ELSE responsible_unit_id END,
+           responsible_user_id = CASE WHEN ? = 1 THEN ? ELSE responsible_user_id END,
+           deadline = CASE WHEN ? = 1 THEN ? ELSE deadline END,
+           revision_history_json = ?
+       WHERE id = ?`,
+      [
+        status || null,
+        proposalTitle !== undefined ? String(proposalTitle).trim() : null,
+        responsibleUnitId !== undefined ? 1 : 0,
+        responsibleUnitId ? Number(responsibleUnitId) : null,
+        responsibleUserId !== undefined ? 1 : 0,
+        responsibleUserId ? Number(responsibleUserId) : null,
+        deadline !== undefined ? 1 : 0,
+        deadline || null,
+        JSON.stringify(rev),
+        id,
+      ],
+    );
     await writeAuditLogAsync(req.user!, 'resolution_updated', 'board_resolution', id, { status });
     res.json({ ok: true });
   });
@@ -589,10 +864,29 @@ export function createSecretariatRouter(): Router {
   });
 
   router.patch('/approvals/:id', requireAuth, async (req: AuthedRequest, res) => {
-    if (req.user!.globalRole !== 'general_artistic_director') {
-      return res.status(403).json({ error: 'Nihai onay kararı yalnızca Genel Sanat Yönetmeni tarafından verilebilir.' });
-    }
     const id = Number(req.params.id);
+    const existing = await dbClient.get<{
+      id: number;
+      category: string;
+      unitId: number | null;
+      requestedBy: number;
+    }>(
+      'SELECT id, category, unit_id AS unitId, requested_by AS requestedBy FROM approvals WHERE id = ?',
+      [id],
+    );
+    if (!existing) {
+      return res.status(404).json({ error: 'Onay kaydı bulunamadı.' });
+    }
+
+    const decisionAuth = canDecideApproval(req.authz!, {
+      category: existing.category,
+      unitId: existing.unitId !== null ? Number(existing.unitId) : null,
+      requestedBy: Number(existing.requestedBy),
+    });
+    if (!decisionAuth.allowed) {
+      return res.status(403).json({ error: decisionAuth.reason });
+    }
+
     const { status, reviewNote } = req.body ?? {};
     await dbClient.run(
       `UPDATE approvals
@@ -604,7 +898,11 @@ export function createSecretariatRouter(): Router {
       [status || null, reviewNote !== undefined ? String(reviewNote) : null, req.user!.id, utcNowSql(), id],
     );
 
-    await writeAuditLogAsync(req.user!, 'approval_decided', 'approval', id, { status });
+    await writeAuditLogAsync(req.user!, 'approval_decided', 'approval', id, {
+      status,
+      category: existing.category,
+      unitId: existing.unitId,
+    });
     res.json({ ok: true });
   });
 

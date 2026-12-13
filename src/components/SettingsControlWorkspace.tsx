@@ -82,16 +82,20 @@ export function SettingsControlWorkspace({
     void loadOverview();
   }, []);
 
-  async function togglePref(key: string) {
-    if (!data?.notificationPrefs) return;
-    const next = { ...data.notificationPrefs, [key]: !data.notificationPrefs[key] };
+  async function saveNotificationPrefs(next: Record<string, any>) {
     try {
-      await api.put('/settings/notification-prefs', next);
-      setData({ ...data, notificationPrefs: next });
+      const res = await api.put<{ notificationPrefs: any }>('/settings/notification-prefs', next);
+      setData({ ...data, notificationPrefs: res?.notificationPrefs || next });
       setNotice('Bildirim tercihleriniz kaydedildi.');
     } catch (err: any) {
       setError(err?.message || 'Tercihler güncellenemedi.');
     }
+  }
+
+  async function togglePref(key: string) {
+    if (!data?.notificationPrefs) return;
+    const next = { ...data.notificationPrefs, [key]: !data.notificationPrefs[key] };
+    await saveNotificationPrefs(next);
   }
 
   async function toggleGooglePref(key: string) {
@@ -103,6 +107,52 @@ export function SettingsControlWorkspace({
       setNotice('Google Workspace tercihleri güncellendi.');
     } catch (err: any) {
       setError(err?.message || 'Google Workspace tercihi kaydedilemedi.');
+    }
+  }
+
+  async function handleGoogleConnect() {
+    setError('');
+    try {
+      const res = await api.get<{ url: string }>('/google-workspace/oauth/url');
+      if (!res?.url) {
+        setError('Google Workspace bağlantı adresi oluşturulamadı.');
+        return;
+      }
+      // Open OAuth consent popup on user click; fallback to top-level navigation if blocked
+      const popup = window.open(res.url, 'cmp_google_workspace_oauth', 'width=560,height=680');
+      if (!popup) {
+        window.location.href = res.url;
+        return;
+      }
+      const onMessage = (ev: MessageEvent) => {
+        if (ev.origin !== window.location.origin) return;
+        if (ev.data?.type === 'GOOGLE_WORKSPACE_CONNECTED') {
+          window.removeEventListener('message', onMessage);
+          setNotice('Google Workspace hesabınız güvenli biçimde bağlandı.');
+          void loadOverview();
+        } else if (ev.data?.type === 'GOOGLE_WORKSPACE_ERROR') {
+          window.removeEventListener('message', onMessage);
+          setError(ev.data?.message || 'Google Workspace bağlantısı tamamlanamadı.');
+        }
+      };
+      window.addEventListener('message', onMessage);
+    } catch (err: any) {
+      setError(err?.message || 'Google Workspace OAuth sunucuda henüz yapılandırılmamıştır.');
+    }
+  }
+
+  async function handleGoogleBidirectionalSync() {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.post<any>('/google-workspace/calendar/sync', { direction: 'bidirectional' });
+      setNotice(
+        res?.message ||
+          `Takvim çift yönlü eşitlendi (gönderilen: ${res?.syncedCount ?? 0}).`,
+      );
+      await loadOverview();
+    } catch (err: any) {
+      setError(err?.message || 'Google Takvim senkronizasyonu tamamlanamadı.');
     }
   }
 
@@ -418,6 +468,57 @@ export function SettingsControlWorkspace({
                 </label>
               ))}
 
+              <div className="p-3.5 rounded-2xl bg-[#F9F9F9] dark:bg-slate-900/70 border border-[#E8E8E8] dark:border-slate-800 space-y-3">
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">
+                      Sessiz Saatler (Otomatik Hatırlatmalar · Türkiye Saati)
+                    </p>
+                    <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">
+                      Belirlenen saat aralığında acil olmayan otomatik hatırlatmalar susturulur.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(data.notificationPrefs?.quietHoursEnabled)}
+                    onChange={() => void togglePref('quietHoursEnabled')}
+                    className="mt-1 w-4 h-4 rounded accent-[#004AC6]"
+                  />
+                </label>
+                {Boolean(data.notificationPrefs?.quietHoursEnabled) && (
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <label className="text-xs space-y-1">
+                      <span className="text-[#434655] dark:text-slate-400 block">Başlangıç</span>
+                      <input
+                        type="time"
+                        value={data.notificationPrefs?.quietHoursStart || '22:00'}
+                        onChange={(e) =>
+                          void saveNotificationPrefs({
+                            ...data.notificationPrefs,
+                            quietHoursStart: e.target.value,
+                          })
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-slate-950 text-[#1A1C1C] dark:text-slate-100 font-mono"
+                      />
+                    </label>
+                    <label className="text-xs space-y-1">
+                      <span className="text-[#434655] dark:text-slate-400 block">Bitiş</span>
+                      <input
+                        type="time"
+                        value={data.notificationPrefs?.quietHoursEnd || '08:00'}
+                        onChange={(e) =>
+                          void saveNotificationPrefs({
+                            ...data.notificationPrefs,
+                            quietHoursEnd: e.target.value,
+                          })
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl border border-[#E8E8E8] dark:border-slate-700 bg-white dark:bg-slate-950 text-[#1A1C1C] dark:text-slate-100 font-mono"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
               <label className="flex items-start justify-between gap-4 p-3.5 rounded-2xl bg-[#F9F9F9] dark:bg-slate-900/70 border border-[#E8E8E8] dark:border-slate-800 cursor-pointer">
                 <div>
                   <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">
@@ -582,10 +683,10 @@ export function SettingsControlWorkspace({
 
             {!googleStatus?.oauthConfigured && (
               <div className="p-3.5 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-800 text-xs text-[#434655] dark:text-slate-300 leading-relaxed">
-                Canlı Google API eşzamanlaması için sunucuda{' '}
+                Canlı Google Workspace bağlantısı için sunucuda{' '}
                 <code className="font-mono font-semibold">GOOGLE_CLIENT_ID</code>,{' '}
                 <code className="font-mono font-semibold">GOOGLE_CLIENT_SECRET</code> ve{' '}
-                <code className="font-mono font-semibold">GOOGLE_REDIRECT_URI</code> tanımlanmalıdır. Bu aşamaya kadar toplantı ve belgelerde doğrulanmış Google Meet / Docs / Drive HTTPS bağlantıları kullanılabilir.
+                <code className="font-mono font-semibold">GOOGLE_WORKSPACE_REDIRECT_URI</code> tanımlanmalıdır. Bu aşamaya kadar toplantı ve belgelerde doğrulanmış Google Meet / Docs / Drive HTTPS bağlantıları kullanılabilir.
               </div>
             )}
 
@@ -606,13 +707,31 @@ export function SettingsControlWorkspace({
               ))}
             </div>
 
-            {googleStatus?.connected && (
-              <div className="flex justify-end">
-                <SecondaryButton onClick={() => void handleGoogleDisconnect()}>
-                  Google Bağlantısını Kes
-                </SecondaryButton>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <p className="text-[11px] text-[#434655] dark:text-slate-400">
+                Google ile Giriş ve Google Workspace bağlantısı birbirinden ayrıdır; Hostinger Kurumsal E-posta etkilenmez.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {googleStatus?.connected ? (
+                  <>
+                    <PrimaryButton type="button" onClick={() => void handleGoogleBidirectionalSync()}>
+                      Takvimi Çift Yönlü Eşitle
+                    </PrimaryButton>
+                    <SecondaryButton onClick={() => void handleGoogleDisconnect()}>
+                      Google Bağlantısını Kes
+                    </SecondaryButton>
+                  </>
+                ) : (
+                  <PrimaryButton
+                    type="button"
+                    disabled={!googleStatus?.oauthConfigured}
+                    onClick={() => void handleGoogleConnect()}
+                  >
+                    {googleStatus?.oauthConfigured ? 'Google Workspace Bağla' : 'OAuth Yapılandırması Bekleniyor'}
+                  </PrimaryButton>
+                )}
               </div>
-            )}
+            </div>
           </SurfaceCard>
 
           {/* Executive API Tokens & Webhooks */}
@@ -791,39 +910,74 @@ export function SettingsControlWorkspace({
           </SurfaceCard>
 
           <SurfaceCard className="p-6 space-y-4">
-            <h3 className="text-base font-bold text-[#1A1C1C] dark:text-white">
-              Sunucu Ortam & Güvenlik Kontrol Matrisi
-            </h3>
-            <div className="space-y-2.5 text-xs">
-              {[
-                { label: 'CMP Intelligence (Gemini API)', ok: data.integrations?.geminiConfigured },
-                { label: 'Google OAuth & Workspace', ok: data.integrations?.googleOAuthConfigured },
-                { label: 'Hostinger E-posta (SMTP/IMAP)', ok: data.integrations?.hostingerMailConfigured },
-                { label: 'HTTP Cron Güvenlik Anahtarı (CRON_SECRET)', ok: data.integrations?.cronSecretConfigured },
-                {
-                  label: `Mesaj & Veri Şifreleme (${data.encryption?.algorithm || 'AES-256-GCM'})`,
-                  ok: Boolean(data.encryption?.active),
-                  customLabel: data.encryption?.usingEnvKey
-                    ? 'Aktif (ENCRYPTION_KEY)'
-                    : 'Aktif (Geliştirme Anahtarı)',
-                },
-              ].map((item: any) => (
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#1A1C1C] dark:text-white">
+                Üretim Ortamı &amp; Güvenlik Kontrol Matrisi
+              </h3>
+              {data.envAudit && (
+                <StatusBadge
+                  tone={data.envAudit.readyForProduction ? 'emerald' : 'amber'}
+                  label={
+                    data.envAudit.readyForProduction
+                      ? 'Üretime Hazır'
+                      : `Geliştirme / ${data.envAudit.requiredMissingCount} Zorunlu Eksik`
+                  }
+                />
+              )}
+            </div>
+            <div className="space-y-2 text-xs">
+              {(data.envAudit?.items || []).map((item: any) => (
                 <div
-                  key={item.label}
-                  className="flex items-center justify-between p-3 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-800"
+                  key={item.key}
+                  className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-800"
                 >
-                  <span className="text-[#1A1C1C] dark:text-slate-200 font-medium">{item.label}</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[#1A1C1C] dark:text-slate-200 font-semibold">{item.label}</span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {item.category === 'required_prod'
+                          ? 'Üretimde Zorunlu'
+                          : item.category === 'recommended'
+                            ? 'Cron İçin Önerilen'
+                            : 'İsteğe Bağlı'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#434655] dark:text-slate-400 mt-1">{item.detail}</p>
+                  </div>
                   <StatusBadge
-                    tone={item.ok ? 'emerald' : 'neutral'}
-                    label={item.customLabel ? item.customLabel : item.ok ? 'Yapılandırıldı' : 'Ortam Değişkeni Bekliyor'}
+                    tone={item.status === 'ok' ? 'emerald' : item.status === 'missing' ? 'rose' : 'amber'}
+                    label={item.defined ? 'Tanımlı' : 'Tanımlı Değil'}
                   />
                 </div>
               ))}
+              <div className="flex items-center justify-between p-3 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-800">
+                <span className="text-[#1A1C1C] dark:text-slate-200 font-medium">
+                  Mesaj &amp; Veri Şifreleme ({data.encryption?.algorithm || 'AES-256-GCM'})
+                </span>
+                <StatusBadge
+                  tone={data.encryption?.active ? 'emerald' : 'neutral'}
+                  label={data.encryption?.usingEnvKey ? 'Aktif (ENCRYPTION_KEY)' : 'Aktif (Geliştirme Anahtarı)'}
+                />
+              </div>
             </div>
+            {data.envAudit?.googleRedirectUris && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-[#E8E8E8] dark:border-slate-800 text-[11px] space-y-1">
+                <p className="font-semibold text-[#1A1C1C] dark:text-slate-200">
+                  Google Cloud Console Üretim Yönlendirme Adresleri:
+                </p>
+                <p className="font-mono text-[#434655] dark:text-slate-400 break-all">
+                  Oturum: {data.envAudit.googleRedirectUris.productionSignIn}
+                </p>
+                <p className="font-mono text-[#434655] dark:text-slate-400 break-all">
+                  Workspace: {data.envAudit.googleRedirectUris.productionWorkspace}
+                </p>
+              </div>
+            )}
             <div className="p-3.5 rounded-xl bg-[#0C1527] text-slate-200 text-[11px] font-mono space-y-1">
-              <p className="text-blue-300 font-semibold">Hostinger Cron & Migrasyon Komutları:</p>
-              <p>npm run db:migrate</p>
-              <p>npm run cron:run</p>
+              <p className="text-blue-300 font-semibold">Hostinger Yedekleme, Migrasyon &amp; Cron Komutları:</p>
+              <p>npx tsx scripts/db-backup.ts --print-mysql-plan</p>
+              <p>npm run db:migrate &amp;&amp; npm run db:verify-mysql</p>
+              <p>*/15 * * * * npm run cron:run</p>
             </div>
           </SurfaceCard>
         </div>

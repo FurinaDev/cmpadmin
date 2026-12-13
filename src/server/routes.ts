@@ -15,10 +15,15 @@ import { createFundingArtistAccessibilityRouter } from './routes/fundingArtistAc
 import { createGraphEnterpriseRouter } from './routes/graphEnterpriseRoutes.ts';
 import { createGoogleWorkspaceRouter } from './routes/googleWorkspaceRoutes.ts';
 import { createTimelineRouter } from './routes/timelineRoutes.ts';
+import { createJourneyRoadmapRouter } from './routes/journeyRoadmapRoutes.ts';
+import { createCrossUnitRequestsRouter } from './routes/crossUnitRequestsRoutes.ts';
+import { createBoardVotingRouter } from './routes/boardVotingRoutes.ts';
+import { createUnifiedApprovalsRouter } from './routes/unifiedApprovalsRoutes.ts';
+import { createStage10ExpansionRouter } from './routes/stage10ExpansionRoutes.ts';
+import { createV4EcosystemRouter } from './routes/v4EcosystemRoutes.ts';
 
 export function createApiRouter(): Router {
   const router = Router();
-
   // Defense-in-depth CSRF verification for all cookie-authenticated state-changing requests
   router.use(verifyCsrf);
 
@@ -27,15 +32,21 @@ export function createApiRouter(): Router {
   router.use(createCalendarDiagramsRouter());
   router.use(createTasksRouter());
   router.use(createSecretariatRouter());
+  router.use(createBoardVotingRouter());
+  router.use(createUnifiedApprovalsRouter());
   router.use(createConnectRouter());
   router.use(createEnsembleRouter());
   router.use(createUnitModulesRouter());
+  router.use(createCrossUnitRequestsRouter());
   router.use(createInstitutionalSystemsRouter());
   router.use(createAutomationIntegrationsRouter());
   router.use(createFundingArtistAccessibilityRouter());
   router.use(createGraphEnterpriseRouter());
   router.use(createGoogleWorkspaceRouter());
   router.use(createTimelineRouter());
+  router.use(createJourneyRoadmapRouter());
+  router.use(createStage10ExpansionRouter());
+  router.use(createV4EcosystemRouter());
   router.use(createSharedRouter());
 
   // Central async error handler for Express 4 API routes

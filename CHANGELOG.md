@@ -1,4 +1,71 @@
-# CHANGELOG — ÇMP Core
+# CHANGELOG — CMP OS (ÇMP Core)
+
+## [4.0.0] — Kurumsal ve Girişim Yönetim İşletim Sistemi (Multi-Entity, Parantez Derneği, Girişimler & BMC, Ayrıştırılmış Hukuk, GS Operasyon Masası, Gerçek Kapasite/Risk & Delege Posta Kutuları)
+
+### Mimari & Veritabanı (`014_v400_institutional_venture_os`)
+- **Mimari Denetim (`docs/ARCHITECTURE_V4_AUDIT.md`):** Mevcut tüm modüller `KEEP / IMPROVE / MERGE / REMOVE` kararlarıyla analiz edildi; çalışan hiçbir özellik silinmeden çoklu yapı mimarisine geçirildi.
+- **Migration `014_v400_institutional_venture_os` (`migrations.ts`, `mysqlMigrations.ts`):** 17 yeni tablo (`entities`, `entity_memberships`, `inter_entity_records`, `parantez_*`, `venture_*`, `legal_cases`, `executive_directives`, `quick_capture_items`, `mailbox_accounts`, `mailbox_delegations`) ile `tasks`, `comm_content_items` ve `events` ek sütunları 1:1 SQLite↔MySQL (`InnoDB`, `utf8mb4_unicode_ci`) paritesiyle eklendi.
+
+### Çoklu Yapı, Hukuk & Girişim Ekosistemi
+- **Parantez Derneği (`/parantez`, `ParantezWorkspace.tsx`):** Kuruluş öncesi (`pre_incorporation`) bağımsız dernek alanı, kuruluş kontrol listesi, ayrı dernek üyeliği, ayrı organlar/toplantılar, sürümlü tüzük, CMP’den izole mali kayıtlar ve hukuki sorumluluk notu eklendi.
+- **Sosyal İnovasyon & Ticari Girişimler Merkezi (`/ventures`, `VenturesWorkspace.tsx`):** **SanatSahnede**, **OyuneKipman.com** ve dinamik **Yeni Girişim Oluştur**; etkileşimli 9 bloklu **Görsel İş Modeli Kanvası**, yol haritası, yatırımcı hattı ve izole girişim finansı eklendi.
+- **Kapsam İzole Hukuki Danışmanlık (`/legal`, `LegalCounselWorkspace.tsx`):** **Parantez Hukuk (`parantez_legal`)** ve **CMP Hukuk (`cmp_legal`)** çalışma alanları kesin çapraz izolasyon (`403`) ve denetim kayıtlarıyla ayrıldı.
+
+### Hızlı Yakalama, Genel Sekreterlik Masası, Kapasite/Risk & Operasyonel Modüller
+- **Doğal Dille Hızlı Yakalama & GS Operasyon Masası (`QuickCaptureBar.tsx`, `SgCommandDeskWorkspace.tsx`, `src/domain/quickCapture.ts`):** Ana sayfada tek satırlık onaylı doğal dil yakalama çubuğu (`gemini-4-hydrogen` + deterministik Türkçe ayrıştırıcı); Kurucu talimatlarının Genel Sekreterlik Operasyon Masasına yönlenmesi, göreve dönüştürülmesi ve Kurucuya eskalasyon akışı eklendi; yinelenen eski hızlı görev formu kaldırıldı.
+- **Gerçek Birim Kapasitesi & Operasyonel Risk Motoru (`src/domain/capacityRisk.ts`, `UnitCapacityRiskPanel.tsx`):** Çoklu birim orantılı saat kapasitesi, atanmamış görev talebi, `0` kapasitede dürüst `"Veri yetersiz"` (`null`), `%100+` aşırı yük gösterimi ve Yeşil/Sarı/Turuncu/Kırmızı ayrı risk puanı eklendi (gönüllü sıralaması yoktur).
+- **İlerlemeli İletişim, Teknik Rider, 7 Resmi Posta Kutusu & Görsel Org Haritası (`DelegatedMailboxPanel.tsx`, `VisualOrgMap.tsx`, `v4EcosystemRoutes.ts`):** Çekim tarihi takvim/hazırlık görevi eşitlemesi, etkinlik Teknik Rider + salt okunur paylaşım bağlantısı (`/api/public/rider/:token`), 7 resmi posta kutusu + Kurucu yetki devri (`AES-256-GCM`), İnteraktif Görsel Organizasyon Haritası ve dürüst Dış Entegrasyonlar Kaydı tamamlandı.
+- **Doğrulama:** `npm test` **103 geçen, 0 başarısız, 1 atlanan** (`TEST_MYSQL_URL` yok); `npm run build` ve `npm run lint` 0 hata; Headless Chromium (`1440×900` ve `390×844`) 0 konsol/sayfa hatası ve 0 yatay taşma.
+
+## [3.4.0] — Üretim Hazırlığı, Kurumsal İşlev Genişlemesi, Akıllı Asistan ve Mobil/UX İyileştirmeleri (Aşamalar 9–12)
+
+### Aşama 9 — Üretim Ortamı, Ortam Denetimi, Cron Sağlığı & Uçtan Uca Doğrulama
+- **Migrasyon `013_v340_stage10_institutional_expansion` & Yedekleme Tatbikatı (`migrations.ts`, `mysqlMigrations.ts`, `scripts/db-backup.ts`, `scripts/verify-mysql-prod.ts`):** 1:1 SQLite/MySQL paritesi `001`–`013` olarak genişletildi; `npm run db:backup` SHA-256 doğrulamalı SQLite yedeği ve geri yükleme tatbikatı ile MySQL `mysqldump`/restore planı eklendi. (`TEST_MYSQL_URL` konteynerde bulunmadığından canlı MySQL doğrulaması dürüst biçimde üretim önkoşulu olarak takip edilir.)
+- **Üretim Ortam Denetimi & Cron Sağlığı (`src/server/config/envAudit.ts`, `automationIntegrationsRoutes.ts`, `AutomationCenterWorkspace.tsx`, `SettingsControlWorkspace.tsx`):** `DB_*`, `SESSION_SECRET`, `ENCRYPTION_KEY`, `CRON_SECRET`, `APP_URL`, Hostinger Mail, Google OAuth üretim callback URI'leri ve `GEMINI_API_KEY` varlığı gizli değer sızdırmadan denetlenir; `GET /api/automation/health` 15 dakikalık Hostinger Cron sağlık özetini canlı sunar.
+- **10 Gerçek Uçtan Uca İş Akışı (`src/server/e2e-workflows.test.ts`):** Gönüllü başvurusu/aktivasyon, birim görevi, proje/kilometre taşı, etkinlik ve iletişim içeriği, YK toplantısı + yapılandırılabilir oylama politikası + karar kabulü + karardan görev üretimi, takvim/Google durum kontrolü, birleşik onaylar, otomasyon ve Cron sağlığı uçtan uca otomatik test edildi.
+
+### Aşama 10 — Veri Çoğaltmasız Kurumsal İşlev Genişlemesi (10A–10F)
+- **10A Evrensel Kurumsal Arama (`sharedRoutes.ts`, `CommandPalette.tsx`):** 13 kurumsal varlık türünde kategori filtreli, tam sunucu taraflı RBAC izolasyonlu `⌘K` araması.
+- **10B Kurumsal Bellek & Bilgi Bankası Dizini (`institutionalSystemsRoutes.ts`, `Stage10Panels.tsx`):** Bilgi Bankası maddelerine proje, etkinlik, karar, toplantı, belge ve Google Drive URL bağlantıları ile `GET /api/knowledge/memory-index`.
+- **10C Finans, Bütçe, Hibe & Sponsorluk (`stage10ExpansionRoutes.ts`, `graphEnterpriseRoutes.ts`, `Stage10Panels.tsx`, `App.tsx`):** Proje/etkinlik bazlı tahmini/gerçekleşen bütçe, fon takvimi ve `sponsorship_records`; resmi muhasebe uyarısı ve standart gönüllü/Danışma Kurulu/Dış Sanatçı `403` izolasyonu.
+- **10D Gönüllü Kapasite & Sürdürülebilir İK İş Yükü (`stage10ExpansionRoutes.ts`, `Stage10Panels.tsx`):** Öz-servis haftalık kapasite/müsaitlik (`PUT /api/members/me/capacity`) ve birim iş yükü dengesi (`GET /api/hr/capacity`) — puanlama/sıralama yapılmaz, kişisel e-posta/telefon asla sızdırılmaz.
+- **10E Etkinlik & Proje Etki Raporlaması (`stage10ExpansionRoutes.ts`, `Stage10Panels.tsx`):** Gerçek katılımcı, erişilebilirlik, geri bildirim ve sosyal erişim kayıtları (`impact_reports`); veri yokken `null` (`Veri yok`) döner, asla sahte metrik üretmez.
+- **10F Bütünleşik Sanatsal Üretim Zinciri (`stage10ExpansionRoutes.ts`, `Stage10Panels.tsx`, `EnsembleWorkspace.tsx`):** Açık Çağrı → Kör Jüri → Repertuvar → Prodüksiyon → Topluluk/Provalar → Etkinlik/Proje → Arşiv hattı.
+
+### Aşama 11 — CMP Intelligence (`orchestrator.ts`, `sharedRoutes.ts`, `SharedModulesWorkspace.tsx`)
+- Yetki filtreli canlı kurumsal brifing (`GET /api/ai/quick-brief`), tıklanabilir kaynak bağlantıları (`[KB-id]`, geciken görevler, bütçesiz projeler, yaklaşan etkinlikler, uygulanmayan YK kararları), halüsinasyon karşıtı ve **yalnızca taslak (draft-only)** `gemini-4-hydrogen` orkestrasyonu; her kullanım `audit_logs` tablosuna kaydedilir.
+
+### Aşama 12 — Rol Rehberleri, Mobil Hızlı Gezinme, Yük Testi & Dokümantasyon
+- Rol bazlı ilk giriş rehberleri (`roleGuides.ts`, `RoleOnboardingBanner.tsx`), `lg:hidden` Mobil Alt Hızlı Gezinme Çubuğu (`≥44px` dokunma hedefleri), 40 eşzamanlı istek yük testi (`%100` 200 OK, `p95 < 500ms`) ve `v3.4.0` üretim/yedekleme dokümantasyonu tamamlandı.
+- **Doğrulama:** `npm test` **96 geçen, 0 başarısız, 1 atlanan** (`TEST_MYSQL_URL` yok); `npm run build` ve `npm run lint` 0 hata; Headless Chromium (`1440×900` ve `390×844`) 0 konsol/sayfa hatası ve 0 yatay taşma.
+
+## [3.3.0] — CMP OS Tamamlanma Sürümü: Yürütme Kurulu Karar Sistemi, Birleşik Onay Merkezi, Google OAuth/Workspace Çift Yönlü Eşitleme ve İdempotent Otomasyonlar (Aşamalar 4–8)
+
+### Veritabanı & Migrasyon Paritesi (`009`–`012`)
+- **Migration `012_board_voting_resolution_tasks_and_sync`:** SQLite (`migrations.ts`) ve MySQL (`mysqlMigrations.ts`, `InnoDB`, `utf8mb4_unicode_ci`) birebir eşitlendi: `tasks.resolution_id` + `tasks.resolution_item_key` (idempotent karar → görev ilişkisi), `executive_resolutions.execution_status` + `voting_summary_json`, `calendar_events` çift yönlü Google eşitleme sütunları (`google_etag`, `google_updated_at`, `sync_conflict_note`, `sync_retry_count`), `google_workspace_links.calendar_sync_token` ve `approval_routing_policies`.
+- Tüm `001`–`012` migrasyonları tekrar çalıştırılabilir (idempotent) ve mevcut verileri koruyacak şekilde doğrulandı. Canlı MySQL doğrulaması `TEST_MYSQL_URL` tanımlı olmadığı için ayrı üretim teslim kapısı olarak takip edildi.
+
+### Aşama 4 — Yürütme Kurulu, Yapılandırılabilir Oylama ve Karardan Görev Üretimi
+- **Atanmış YK Üyeleri Erişimi (`authorization.ts`, `secretariatRoutes.ts`, `App.tsx`):** Koordinatör olmayan atanmış Yürütme Kurulu üyeleri artık tüm yetkili Yürütme Kurulu alanlarına (gündem, toplantı, tutanak, karar, oylama, görev takibi) tam erişebilir.
+- **Yapılandırılabilir Oylama Politikası (`boardVoting.ts`, `boardVotingRoutes.ts`, `SecretariatWorkspace.tsx`):** Nisap, çoğunluk, oy ağırlığı ve eşitlik (tie-break) kuralları `executive_board_settings.voting_policy_json` üzerinden kurumsal olarak yapılandırılır; yapılandırılmamışken kararın kabul olarak kesinleştirilmesi `409` ile engellenir ve GSY için otomatik veto yoktur.
+- **Karar → Görev Bütünlüğü (`tasks.resolution_id`, `tasksRoutes.ts`, `boardVotingRoutes.ts`):** Kabul edilen kararlar tek veya çoklu görevleri yinelenmeden (`resolution_item_key`) oluşturur; bağlı görevlerin durumu değiştikçe kararın `execution_status` alanı tarihsel karar statüsünü (`status`) bozmadan otomatik güncellenir.
+
+### Aşama 5 — Birleşik Onay Merkezi (`/approvals`)
+- **Veri Çoğaltmasız Merkezi Onay Katmanı (`unifiedApprovalsRoutes.ts`, `UnifiedApprovalsWorkspace.tsx`):** Mevcut 5 kaynak tablosu (`approvals`, `workflow_approvals`, `comm_content_items`, `mail_messages`, `automation_approval_queue`) canlı okunur ve kararlar doğrudan kaynak tablolara yazılır.
+- **Yetki & Yönlendirme Politikaları:** Kaynak bazlı RBAC, `approval_routing_policies` yönetimi, GSY'nin birim/iletişim onaylarını geçersiz kılmasının engellenmesi (`403`) ve Bağımsız Danışma Kurulunun tamamen engellenmesi (`403`) doğrulandı.
+
+### Aşama 6 — Google OAuth ve Çift Yönlü Google Workspace Eşitlemesi
+- **Ayrıştırılmış OAuth Akışları (`googleOAuth.ts`, `authRoutes.ts`, `googleWorkspaceRoutes.ts`, `server.ts`):** Google ile Oturum Açma (`/api/auth/google` ve `/auth/google`) ile Google Workspace bağlantısı (`/api/google-workspace/oauth/url`) birbirinden ayrıldı; CSRF `state` + tarayıcıya bağlı `HttpOnly` nonce çerezi ve minimal kapsamlar uygulandı; ortam değişkenleri yoksa dürüst `501` döner.
+- **Çift Yönlü Google Takvim Eşitleme (`googleWorkspace.ts`, `SettingsControlWorkspace.tsx`):** `push`/`pull`/`bidirectional` yönleri, `calendar_sync_token` artımlı çekme, otomatik refresh token yenileme, `google_event_id` tekilleştirme, uzak silme işleme, etag/zaman damgası çakışma tespiti, çakışma çözüm ucu, yeniden deneme sayacı ve eşitleme günlüğü eklendi. Hostinger Mail (SMTP/IMAP) birincil e-posta altyapısı olarak korundu.
+
+### Aşama 7 — İdempotent Otomasyonlar, Bildirim Tercihleri ve Sessiz Saatler
+- **Bildirim Politikası (`notificationPolicy.ts`, `db.ts`, `automationIntegrationsRoutes.ts`):** `createDedupedNotificationAsync` tekilleştirme anahtarlarına ek olarak kullanıcı bazlı kategori tercihlerini ve `Europe/Istanbul` saat dilimindeki sessiz saatleri (`quietHoursEnabled`, `quietHoursStart`, `quietHoursEnd`) otomatik hatırlatmalar için uygular.
+- **10 Kanonik Otomasyon Kuralı (`automation/engine.ts`):** Geciken görevlerde hem atanan kişiye hem aktif birim koordinatörüne bildirim, etkinlik hazırlık görevleri (`EV-{id}-PREP`), yaklaşan proje kilometre taşı hatırlatmaları (`project-milestone-reminders`), toplantı sonrası aksiyon takibi (`meeting-action-followup`), etkinlik sonrası değerlendirme görevleri (`post-event-review-generator`, `EV-{id}-REV`), gerçek `tasks.resolution_id` ile YK karar takibi ve insan onay kuyruğu tamamlandı.
+
+### Aşama 8 — Doğrulama, Güvenlik & Çoklu Rol Tarayıcı Testleri
+- `npm test`: **87 geçen, 0 başarısız, 1 atlanan** (isteğe bağlı canlı MySQL testi — `TEST_MYSQL_URL` tanımlı değil).
+- `npm run build` ve `npm run lint` (`tsc --noEmit`): 0 hata.
+- Headless Chromium ile 7 rolün tamamında Masaüstü (`1440×900`) ve Mobil (`390×844`) görünümlerde 16/16 ekran 0 hata ve 0 yatay taşma ile doğrulandı.
 
 ## [2.7.0] — Kurumsal Yönetim Üssü UX/UI, Rol Odaklı Arayüz, İlerleme Çizelgesi ve Tam Kullanıcı Yaşam Döngüsü
 

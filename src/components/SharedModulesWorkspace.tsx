@@ -104,17 +104,30 @@ export function SharedModulesWorkspace({
   const [newBadgeColor, setNewBadgeColor] = useState('#004AC6');
   const [newBadgeTier, setNewBadgeTier] = useState<'gold' | 'silver' | 'crimson' | 'cobalt' | 'emerald'>('cobalt');
 
-  // AI state (10 institutional personas)
+  // AI state (10 institutional personas + Stage 11 live RBAC quick brief)
   const [persona, setPersona] = useState<AiPersonaKey>('executive_briefing');
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiResult, setAiResult] = useState<{
-    personaLabel: string;
+    personaLabel?: string;
+    persona?: string;
     provider: string;
     model: string;
-    response: string;
-    sources: { type: string; id: string; label: string }[];
+    output?: string;
+    response?: string;
+    sources: { type: string; code?: string; id?: string; title?: string; label?: string; path?: string }[];
   } | null>(null);
-  const [aiProviderStatus, setAiProviderStatus] = useState<{ provider: string; model: string; configured: boolean } | null>(null);
+  const [aiProviderStatus, setAiProviderStatus] = useState<{ provider?: string; activeProvider?: string; model: string; configured: boolean } | null>(null);
+  const [quickBrief, setQuickBrief] = useState<{
+    generatedAt: string;
+    sections: {
+      id: string;
+      question: string;
+      summary: string;
+      count: number;
+      restricted?: boolean;
+      items: { code: string; title: string; meta: string; path: string }[];
+    }[];
+  } | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiCopied, setAiCopied] = useState(false);
@@ -153,6 +166,13 @@ export function SharedModulesWorkspace({
       } else if (mode === 'audit') {
         const res = await apiRequest<{ logs: any[] } | any[]>('/audit');
         setItems(Array.isArray(res) ? res : res.logs ?? []);
+      } else if (mode === 'intelligence') {
+        const [st, brief] = await Promise.all([
+          apiRequest<{ status: any }>('/ai/status').catch(() => null),
+          apiRequest<any>('/ai/quick-brief').catch(() => null),
+        ]);
+        if (st?.status) setAiProviderStatus(st.status);
+        if (brief?.sections) setQuickBrief(brief);
       }
     } catch (err: any) {
       setActionError(err?.message || 'Kayıtlar yüklenemedi.');
@@ -1387,14 +1407,19 @@ export function SharedModulesWorkspace({
 
   const QUICK_PROMPTS: { label: string; persona: AiPersonaKey; prompt: string }[] = [
     {
-      label: 'Haftalık Yönetici Özeti',
-      persona: 'executive_briefing',
-      prompt: 'Açık görevlere, geciken kayıtlara ve yaklaşan takvime göre haftalık Yürütme Kurulu özet taslağı hazırla.',
+      label: 'Geciken Görevler & Öncelikler',
+      persona: 'knowledge_search',
+      prompt: 'Yetki kapsamımdaki geciken görevleri ve en acil aksiyonları kaynak kodlarıyla özetle.',
     },
     {
-      label: 'Toplantı Gündem Taslağı',
+      label: 'Eksik Bütçeli Projeler',
+      persona: 'executive_briefing',
+      prompt: 'Bütçe kaydı eksik projeleri ve yaklaşan etkinlik hazırlık durumunu kaynaklarıyla raporla.',
+    },
+    {
+      label: 'Uygulanmayan YK Kararları',
       persona: 'secretary_minutes',
-      prompt: 'Yaklaşan Yürütme Kurulu toplantısı için açık kararları ve birim önceliklerini içeren resmi gündem taslağı oluştur.',
+      prompt: 'Uygulanması devam eden Yürütme Kurulu kararlarını ve bekleyen birimler arası talepleri özetle.',
     },
     {
       label: 'Etkinlik Basın Duyurusu',
@@ -1411,20 +1436,75 @@ export function SharedModulesWorkspace({
   return (
     <div className="space-y-6 cmp-page-enter">
       <PageHeader
-        eyebrow="CMP INTELLIGENCE · 10 KURUMSAL UZMAN ASİSTAN"
-        title="Kurumsal Taslak Asistanı ve Orkestratör"
-        subtitle="Yalnızca yetkili olduğunuz veritabanı ve Bilgi Bankası ([KB-id]) kayıtlarından kaynaklı taslak üretir — otomatik karar veya gönderim yapmaz."
+        eyebrow="CMP INTELLIGENCE · YETKİLİ KURUMSAL ASİSTAN"
+        title="Kurumsal Durum Özeti ve Taslak Asistanı"
+        subtitle="Yalnızca yetkili olduğunuz canlı CMP kayıtlarından ve Bilgi Bankasından ([KB-id]) kaynak atıflı yanıt üretir — asla uydurma yapmaz veya otomatik işlem uygulamaz."
         actions={
           <StatusBadge
             tone={aiProviderStatus?.configured ? 'emerald' : 'blue'}
             label={
               aiProviderStatus?.configured
                 ? `Canlı Model · ${aiProviderStatus.model}`
-                : 'Yetkili Yapılandırılmış Özet Modu'
+                : 'Yetkili Canlı Özet Modu'
             }
           />
         }
       />
+
+      {/* Stage 11 — Live RBAC Quick Institutional Brief (Zero-Hallucination) */}
+      {quickBrief && quickBrief.sections?.length > 0 && (
+        <SurfaceCard className="p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#004AC6] dark:text-blue-400">
+                CANLI YETKİLİ KURUMSAL ÖZET · KAYNAK BAĞLANTILI
+              </p>
+              <p className="text-xs text-[#434655] dark:text-slate-400 mt-0.5">
+                Veritabanındaki güncel ve yetki kapsamınızdaki gerçek kayıtlardan doğrudan üretilir.
+              </p>
+            </div>
+            <StatusBadge tone="amber" label="Salt Okunur · Otomatik İşlem Yapmaz" />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {quickBrief.sections.map((sec) => (
+              <div
+                key={sec.id}
+                className="rounded-xl border border-[#E8E8E8] dark:border-slate-800 bg-[#F9F9F9] dark:bg-slate-900/50 p-3.5 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs font-bold text-[#1A1C1C] dark:text-white">{sec.question}</p>
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-[#E8E8E8] dark:border-slate-700 text-[#004AC6] dark:text-blue-300 shrink-0">
+                    {sec.restricted ? 'Yetkili' : sec.count}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#434655] dark:text-slate-300 leading-snug">
+                  {sec.summary}
+                </p>
+                {sec.items.length > 0 && (
+                  <ul className="space-y-1 pt-1 border-t border-[#E8E8E8] dark:border-slate-800">
+                    {sec.items.slice(0, 3).map((item, idx) => (
+                      <li key={`${sec.id}-${item.code}-${idx}`}>
+                        <button
+                          type="button"
+                          onClick={() => onNavigatePath?.(item.path)}
+                          className="w-full text-left text-[11px] hover:text-[#004AC6] dark:hover:text-blue-400 transition-colors cursor-pointer"
+                        >
+                          <span className="font-mono text-[10px] text-[#004AC6] dark:text-blue-400 mr-1">
+                            [{item.code}]
+                          </span>
+                          <span className="font-medium text-[#1A1C1C] dark:text-slate-200">
+                            {item.title}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </SurfaceCard>
+      )}
 
       {/* Quick Prompt Chips */}
       <div className="flex flex-wrap items-center gap-2">
@@ -1538,13 +1618,16 @@ export function SharedModulesWorkspace({
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge tone="amber" label="YALNIZCA TASLAK — İNSAN ONAYI GEREKLİDİR" />
                     <span className="text-[11px] font-mono text-[#434655] dark:text-slate-400">
-                      {aiResult.personaLabel} · {aiResult.model}
+                      {aiResult.personaLabel ||
+                        (aiResult.persona && AI_PERSONA_LABELS[aiResult.persona as AiPersonaKey]?.label) ||
+                        'Kurumsal Asistan'}{' '}
+                      · {aiResult.model}
                     </span>
                   </div>
                   <SecondaryButton
                     className="h-8 px-3"
                     onClick={() => {
-                      navigator.clipboard?.writeText(aiResult.response);
+                      navigator.clipboard?.writeText(aiResult.output || aiResult.response || '');
                       setAiCopied(true);
                       setTimeout(() => setAiCopied(false), 1800);
                     }}
@@ -1555,7 +1638,7 @@ export function SharedModulesWorkspace({
                 </div>
 
                 <div className="text-sm whitespace-pre-wrap leading-relaxed text-[#1A1C1C] dark:text-slate-100">
-                  {aiResult.response}
+                  {aiResult.output || aiResult.response}
                 </div>
 
                 {aiResult.sources?.length > 0 && (
@@ -1564,14 +1647,20 @@ export function SharedModulesWorkspace({
                       Yetki Kapsamından Alınan Kaynak Atıfları ({aiResult.sources.length})
                     </p>
                     <div className="flex flex-wrap gap-2 text-[11px] font-mono">
-                      {aiResult.sources.map((src, i) => (
-                        <span
-                          key={`${src.id}-${i}`}
-                          className="bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-700 text-[#434655] dark:text-slate-300 px-2.5 py-1 rounded-lg"
-                        >
-                          {src.id} · {src.label}
-                        </span>
-                      ))}
+                      {aiResult.sources.map((src, i) => {
+                        const code = src.code || src.id || String(i + 1);
+                        const label = src.title || src.label || '';
+                        return (
+                          <button
+                            key={`${code}-${i}`}
+                            type="button"
+                            onClick={() => src.path && onNavigatePath?.(src.path)}
+                            className="bg-white dark:bg-[#161B22] border border-[#E8E8E8] dark:border-slate-700 text-[#004AC6] dark:text-blue-300 hover:border-[#004AC6] px-2.5 py-1 rounded-lg cursor-pointer transition-colors"
+                          >
+                            [{code}] {label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

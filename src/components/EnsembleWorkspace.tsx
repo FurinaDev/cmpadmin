@@ -17,6 +17,7 @@ import {
   type UserSummary,
 } from '../domain/types.ts';
 import { DriveAttachmentsBlock } from './DriveAttachmentsBlock.tsx';
+import { ArtisticPipelinePanel } from './Stage10Panels.tsx';
 import {
   EmptyState,
   ErrorState,
@@ -72,7 +73,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedProdId, setSelectedProdId] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<'scores' | 'rehearsals' | 'tasks' | 'announcements'>('scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'rehearsals' | 'tasks' | 'announcements' | 'pipeline'>('scores');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'full_score' | 'part' | 'program_note' | 'audio_ref'>('all');
   const [musicianTasks, setMusicianTasks] = useState<TaskRecord[]>([]);
   const [announcements, setAnnouncements] = useState<any[]>([]);
@@ -385,6 +386,7 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
               { id: 'rehearsals', label: `Provalar & Katılım (${prodRehearsals.length})` },
               { id: 'tasks', label: `Görevlerim (${musicianTasks.filter((t) => t.status !== 'completed').length})` },
               { id: 'announcements', label: `Duyurular (${announcements.length})` },
+              { id: 'pipeline', label: 'Sanatsal Üretim Zinciri' },
             ] as const
           ).map((tab) => (
             <button
@@ -446,6 +448,8 @@ export function EnsembleWorkspace({ users = [] }: EnsembleWorkspaceProps) {
           </button>
         </div>
       )}
+
+      {activeTab === 'pipeline' && <ArtisticPipelinePanel />}
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

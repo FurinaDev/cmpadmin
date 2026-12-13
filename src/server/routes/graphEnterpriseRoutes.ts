@@ -4,6 +4,8 @@ import {
   canAccessDocument,
   canAccessTask,
   canAccessUnitWorkspace,
+  canManageFinancialRecords,
+  canViewFinancialRecords,
   isExecutive,
 } from '../../domain/authorization.ts';
 import type { AuthzContext } from '../../domain/authorization.ts';
@@ -694,31 +696,87 @@ export function createGraphEnterpriseRouter(): Router {
     return res.json({ ok: true });
   });
 
-  // ---- Budget ----
+  // ---- Budget (Stage 10C Finance RBAC + Project/Event/Funding Links) ----
+  const getFinanceUnitIds = async (): Promise<number[]> => {
+    const units = await dbClient.query<{ id: number; slug: string }>(
+      'SELECT id, slug FROM units WHERE is_active = 1',
+    );
+    return units
+      .filter((u) => /kaynak|finans|proje|mali/.test(String(u.slug || '').toLowerCase()))
+      .map((u) => Number(u.id));
+  };
+
   router.get('/enterprise/budget', async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
+    const financeUnitIds = await getFinanceUnitIds();
+    const canView = canViewFinancialRecords(req.authz!, { financeUnitIds });
+    if (!canView) {
       return res.json({ entries: [], restricted: true });
     }
     const entries = await dbClient.query<any>(
-      `SELECT b.*, u.name AS unit_name FROM budget_entries b LEFT JOIN units u ON u.id = b.unit_id ORDER BY b.id DESC`,
+      `SELECT b.*, u.name AS unit_name, p.code AS project_code, p.title AS project_title, e.title AS event_title
+       FROM budget_entries b
+       LEFT JOIN units u ON u.id = b.unit_id
+       LEFT JOIN projects p ON p.id = b.project_id
+       LEFT JOIN events e ON e.id = b.event_id
+       ORDER BY b.id DESC`,
     );
     return res.json({ entries });
   });
 
   router.post('/enterprise/budget', async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
-      return res.status(403).json({ error: 'Bütçe kaydı ekleme yetkisi yalnızca üst yönetime aittir.' });
+    const financeUnitIds = await getFinanceUnitIds();
+    if (!canManageFinancialRecords(req.authz!, financeUnitIds)) {
+      return res.status(403).json({
+        error: 'Bütçe kaydı ekleme yetkisi yalnızca yetkili yönetim veya kaynak birimine aittir.',
+      });
     }
-    const { fiscalYear = 2026, unitId = null, category = 'Prodüksiyon', title, entryType = 'expense', plannedAmount = 0, actualAmount = 0, currency = 'TRY', status = 'planned', notes = '' } = req.body || {};
+    const {
+      fiscalYear = 2026,
+      unitId = null,
+      projectId = null,
+      eventId = null,
+      fundingOpportunityId = null,
+      sourceName = '',
+      category = 'Prodüksiyon',
+      title,
+      entryType = 'expense',
+      plannedAmount = 0,
+      actualAmount = 0,
+      currency = 'TRY',
+      status = 'planned',
+      notes = '',
+    } = req.body || {};
     if (!title) return res.status(400).json({ error: 'Bütçe kalemi başlığı zorunludur.' });
-    const validEntryType = ['income', 'expense', 'grant_allocation'].includes(entryType) ? entryType : 'expense';
-    const validStatus = ['planned', 'approved', 'committed', 'paid'].includes(status) ? status : 'planned';
+    const validEntryType = ['income', 'expense', 'grant_allocation'].includes(entryType)
+      ? entryType
+      : 'expense';
+    const validStatus = ['planned', 'approved', 'committed', 'paid'].includes(status)
+      ? status
+      : 'planned';
     const planned = Number(plannedAmount) || 0;
     const actual = Number(actualAmount) || 0;
     const r = await dbClient.run(
-      `INSERT INTO budget_entries (fiscal_year, unit_id, category, title, entry_type, planned_amount, actual_amount, currency, status, entry_date, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [Number(fiscalYear), unitId ? Number(unitId) : null, String(category), String(title).trim(), validEntryType, planned, actual, String(currency), validStatus, new Date().toISOString().slice(0, 10), String(notes).trim(), req.user!.id],
+      `INSERT INTO budget_entries
+       (fiscal_year, unit_id, project_id, event_id, funding_opportunity_id, source_name, category, title, entry_type, planned_amount, actual_amount, currency, status, entry_date, notes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        Number(fiscalYear),
+        unitId ? Number(unitId) : null,
+        projectId ? Number(projectId) : null,
+        eventId ? Number(eventId) : null,
+        fundingOpportunityId ? Number(fundingOpportunityId) : null,
+        String(sourceName || '').trim(),
+        String(category),
+        String(title).trim(),
+        validEntryType,
+        planned,
+        actual,
+        String(currency),
+        validStatus,
+        new Date().toISOString().slice(0, 10),
+        String(notes).trim(),
+        req.user!.id,
+      ],
     );
     if (actual > planned && planned > 0) {
       await dbClient.run(
@@ -727,21 +785,43 @@ export function createGraphEnterpriseRouter(): Router {
         [
           `Bütçe Aşımı Uyarısı: ${title}`,
           `Planlanan ${planned} ${currency} tutarına karşılık ${actual} ${currency} gerçekleşme tespit edildi.`,
-          JSON.stringify(['Yürütme Kurulu revizyon gündemi oluştur', 'İlgili birim koordinatörüne bütçe dengeleme görevi aç']),
+          JSON.stringify([
+            'Yürütme Kurulu revizyon gündemi oluştur',
+            'İlgili birim koordinatörüne bütçe dengeleme görevi aç',
+          ]),
           req.user!.id,
         ],
       );
     }
-    await writeAuditLogAsync(req.user!, 'budget.created', 'budget_entry', r.lastInsertRowid, { title, planned, actual });
+    await writeAuditLogAsync(req.user!, 'budget.created', 'budget_entry', r.lastInsertRowid, {
+      title,
+      planned,
+      actual,
+      projectId,
+      eventId,
+    });
     return res.status(201).json({ id: r.lastInsertRowid });
   });
 
   router.patch('/enterprise/budget/:id', async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
-      return res.status(403).json({ error: 'Bütçe kaydı güncelleme yetkisi yalnızca üst yönetime aittir.' });
+    const financeUnitIds = await getFinanceUnitIds();
+    if (!canManageFinancialRecords(req.authz!, financeUnitIds)) {
+      return res.status(403).json({
+        error: 'Bütçe kaydı güncelleme yetkisi yalnızca yetkili yönetim veya kaynak birimine aittir.',
+      });
     }
     const id = Number(req.params.id);
-    const { title, category, plannedAmount, actualAmount, status, notes } = req.body || {};
+    const {
+      title,
+      category,
+      plannedAmount,
+      actualAmount,
+      status,
+      notes,
+      projectId,
+      eventId,
+      sourceName,
+    } = req.body || {};
     await dbClient.run(
       `UPDATE budget_entries
        SET title = COALESCE(?, title),
@@ -749,7 +829,10 @@ export function createGraphEnterpriseRouter(): Router {
            planned_amount = COALESCE(?, planned_amount),
            actual_amount = COALESCE(?, actual_amount),
            status = COALESCE(?, status),
-           notes = COALESCE(?, notes)
+           notes = COALESCE(?, notes),
+           project_id = COALESCE(?, project_id),
+           event_id = COALESCE(?, event_id),
+           source_name = COALESCE(?, source_name)
        WHERE id = ?`,
       [
         title !== undefined ? String(title).trim() : null,
@@ -758,6 +841,9 @@ export function createGraphEnterpriseRouter(): Router {
         actualAmount !== undefined ? Number(actualAmount) : null,
         status && ['planned', 'approved', 'committed', 'paid'].includes(status) ? status : null,
         notes !== undefined ? String(notes).trim() : null,
+        projectId !== undefined ? (projectId ? Number(projectId) : null) : null,
+        eventId !== undefined ? (eventId ? Number(eventId) : null) : null,
+        sourceName !== undefined ? String(sourceName).trim() : null,
         id,
       ],
     );
@@ -765,8 +851,11 @@ export function createGraphEnterpriseRouter(): Router {
   });
 
   router.delete('/enterprise/budget/:id', async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
-      return res.status(403).json({ error: 'Bütçe kaydı silme yetkisi yalnızca üst yönetime aittir.' });
+    const financeUnitIds = await getFinanceUnitIds();
+    if (!canManageFinancialRecords(req.authz!, financeUnitIds)) {
+      return res.status(403).json({
+        error: 'Bütçe kaydı silme yetkisi yalnızca yetkili yönetim veya kaynak birimine aittir.',
+      });
     }
     await dbClient.run('DELETE FROM budget_entries WHERE id = ?', [Number(req.params.id)]);
     return res.json({ ok: true });

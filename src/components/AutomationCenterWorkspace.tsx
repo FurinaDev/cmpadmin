@@ -20,12 +20,16 @@ const ACTION_LABELS: Record<string, string> = {
   verify_event_readiness: 'Etkinlik Hazırlık & Erişilebilirlik Kontrolü',
   remind_unacknowledged_announcements: 'Zorunlu Duyuru Okunma Hatırlatması',
   audit_integration_syncs: 'Dış Entegrasyon Eşitleme Denetimi',
+  remind_project_milestones: 'Proje Kilometre Taşı Hatırlatması',
+  followup_meeting_actions: 'Toplantı Sonrası Aksiyon Takibi',
+  generate_post_event_review_tasks: 'Etkinlik Sonrası Değerlendirme Görevi',
   custom_notification: 'Özel Kurumsal Bildirim Gönder',
 };
 
 export function AutomationCenterWorkspace() {
   const [rules, setRules] = useState<any[]>([]);
   const [runs, setRuns] = useState<any[]>([]);
+  const [cronHealth, setCronHealth] = useState<any | null>(null);
   const [approvalQueue, setApprovalQueue] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -52,12 +56,13 @@ export function AutomationCenterWorkspace() {
     setError('');
     try {
       const [data, queueRes] = await Promise.all([
-        api.get<{ rules: any[]; runs: any[] }>('/automation/rules'),
-        api.get<{ queue: any[] }>('/automation/approvals').catch(() => ({ queue: [] })),
+        api.get<{ rules: any[]; runs: any[]; cronHealth?: any }>('/automation/rules'),
+        api.get<{ items?: any[]; queue?: any[] }>('/automation/approvals').catch(() => ({ items: [] as any[], queue: [] as any[] })),
       ]);
       setRules(data.rules || []);
       setRuns(data.runs || []);
-      setApprovalQueue(queueRes.queue || []);
+      setCronHealth(data.cronHealth || null);
+      setApprovalQueue(queueRes.items || queueRes.queue || []);
     } catch (err: any) {
       setError(err?.message || 'Otomasyon kuralları yüklenemedi.');
     } finally {
@@ -157,6 +162,43 @@ export function AutomationCenterWorkspace() {
 
   return (
     <div className="space-y-6">
+      {cronHealth && (
+        <div className="bg-white dark:bg-[#161B22] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#434655] dark:text-slate-400">
+                ZAMANLAYICI &amp; HOSTINGER CRON DURUMU
+              </p>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                {cronHealth.productionCronObserved
+                  ? 'Zamanlayıcı Çalışma Kaydı Mevcut'
+                  : 'Henüz Hostinger Cron Çalışması Gözlenmedi'}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                Önerilen sıklık: <span className="font-mono font-semibold">{cronHealth.recommendedSchedule}</span> ({cronHealth.timezone}) ·
+                Son Cron: <span className="font-medium">{cronHealth.lastCronRunAt || 'Henüz tetiklenmedi'}</span> ·
+                Son 24 saat: <span className="font-semibold">{cronHealth.totalRuns24h}</span> çalışma
+                {cronHealth.failedRuns24h > 0 ? ` (${cronHealth.failedRuns24h} hata)` : ' (0 hata)'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`px-2.5 py-1 rounded-lg font-medium border ${
+                  cronHealth.cronSecretConfigured
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-900'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-900'
+                }`}
+              >
+                CRON_SECRET: {cronHealth.cronSecretConfigured ? 'Tanımlı' : 'Tanımlı Değil'}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700">
+                Aktif Kilit: {cronHealth.activeLocks?.length || 0}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-[#161B22] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">ÇMP Otomasyon Merkezi</h2>

@@ -1,7 +1,7 @@
 {
   "name": "cmp-core",
   "private": true,
-  "version": "2.7.0",
+  "version": "4.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -12,9 +12,10 @@
     "lint": "tsc --noEmit",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:status": "tsx scripts/migrate.ts --status",
+    "db:backup": "tsx scripts/db-backup.ts",
     "db:verify-mysql": "tsx scripts/verify-mysql-prod.ts",
     "cron:run": "tsx scripts/cron-runner.ts",
-    "test": "tsx --test src/domain/domain.test.ts src/server/database/database.test.ts src/server/database/mysql-compat.test.ts src/server/security.test.ts"
+    "test": "tsx --test src/domain/domain.test.ts src/domain/v4-domain.test.ts src/server/database/database.test.ts src/server/database/mysql-compat.test.ts src/server/security.test.ts src/server/e2e-workflows.test.ts src/server/v4-ecosystem.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

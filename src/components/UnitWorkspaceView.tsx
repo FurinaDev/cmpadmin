@@ -13,6 +13,10 @@ import {
   ArrowUpRight,
   Check,
   Users,
+  Send,
+  ShieldCheck,
+  UserPlus,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   TASK_PRIORITY_LABELS,
@@ -21,6 +25,7 @@ import {
   type ArtisticRepertoireItem,
   type CommContentItem,
   type ContentStage,
+  type CrossUnitRequestRecord,
   type HrApplicationRecord,
   type HrApplicationStage,
   type UserSummary,
@@ -78,15 +83,39 @@ export function UnitWorkspaceView({
 
   // Specialized module states
   const [commsItems, setCommsItems] = useState<CommContentItem[]>([]);
+  const [commsCanApprove, setCommsCanApprove] = useState(false);
+  const [commsNotice, setCommsNotice] = useState<string | null>(null);
+  const [commsError, setCommsError] = useState<string | null>(null);
   const [hrApps, setHrApps] = useState<HrApplicationRecord[]>([]);
   const [repertoire, setRepertoire] = useState<ArtisticRepertoireItem[]>([]);
   const [openCalls, setOpenCalls] = useState<ArtisticOpenCall[]>([]);
+
+  // Stage 2D Cross-Unit Requests + Project/Event reference list
+  const [unitRequests, setUnitRequests] = useState<CrossUnitRequestRecord[]>([]);
+  const [reqDirection, setReqDirection] = useState<'incoming' | 'outgoing' | 'all'>('all');
+  const [showNewUnitReq, setShowNewUnitReq] = useState(false);
+  const [newReqTargetUnitId, setNewReqTargetUnitId] = useState('');
+  const [newReqType, setNewReqType] = useState<'general' | 'comms_content' | 'hr_volunteer' | 'event_info' | 'logistics'>('general');
+  const [newReqTitle, setNewReqTitle] = useState('');
+  const [newReqDesc, setNewReqDesc] = useState('');
+  const [newReqDue, setNewReqDue] = useState('');
+  const [reqNotice, setReqNotice] = useState<string | null>(null);
+  const [reqError, setReqError] = useState<string | null>(null);
+  const [reqBusy, setReqBusy] = useState(false);
+
+  const [worksRefs, setWorksRefs] = useState<{ projects: { id: number; title: string }[]; events: { id: number; title: string }[] }>({
+    projects: [],
+    events: [],
+  });
 
   // Inline create form states
   const [newContentTitle, setNewContentTitle] = useState('');
   const [newContentChannel, setNewContentChannel] = useState<'instagram' | 'linkedin' | 'press_release' | 'website' | 'newsletter'>('instagram');
   const [newContentDate, setNewContentDate] = useState('');
   const [newContentCopy, setNewContentCopy] = useState('');
+  const [newContentOwnerId, setNewContentOwnerId] = useState(String(currentUser.id));
+  const [newContentProjectId, setNewContentProjectId] = useState('');
+  const [newContentEventId, setNewContentEventId] = useState('');
 
   const [newHrName, setNewHrName] = useState('');
   const [newHrEmail, setNewHrEmail] = useState('');
@@ -94,7 +123,10 @@ export function UnitWorkspaceView({
   const [newHrRole, setNewHrRole] = useState('');
   const [newHrNotes, setNewHrNotes] = useState('');
   const [hrDecisionNotes, setHrDecisionNotes] = useState<Record<number, string>>({});
+  const [hrOnboardUnits, setHrOnboardUnits] = useState<Record<number, string>>({});
+  const [hrOnboardBusyId, setHrOnboardBusyId] = useState<number | null>(null);
   const [hrNotice, setHrNotice] = useState<string | null>(null);
+  const [hrError, setHrError] = useState<string | null>(null);
 
   const [newRepTitle, setNewRepTitle] = useState('');
   const [newRepComposer, setNewRepComposer] = useState('');
@@ -120,6 +152,10 @@ export function UnitWorkspaceView({
   const [editUnitMeetDecisions, setEditUnitMeetDecisions] = useState('');
   const [unitMeetNotice, setUnitMeetNotice] = useState<string | null>(null);
   const [unitMeetError, setUnitMeetError] = useState<string | null>(null);
+  const [convertingMeetKey, setConvertingMeetKey] = useState<string | null>(null);
+  const [meetActionAssigneeId, setMeetActionAssigneeId] = useState(String(currentUser.id));
+  const [meetActionDueDate, setMeetActionDueDate] = useState('');
+  const [meetActionProjectId, setMeetActionProjectId] = useState('');
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -128,9 +164,27 @@ export function UnitWorkspaceView({
       const ws = await apiRequest<any>(`/units/${encodeURIComponent(unitSlug)}/workspace`);
       setData(ws);
 
+      const unitId = ws?.unit?.id ? Number(ws.unit.id) : null;
+      const [reqRes, worksRes] = await Promise.all([
+        unitId
+          ? apiRequest<{ requests: CrossUnitRequestRecord[] }>(`/cross-unit-requests?unitId=${unitId}`).catch(() => ({
+              requests: [],
+            }))
+          : Promise.resolve({ requests: [] }),
+        apiRequest<{ projects?: any[]; events?: any[] }>('/works').catch(() => ({ projects: [], events: [] })),
+      ]);
+      setUnitRequests(reqRes.requests ?? []);
+      setWorksRefs({
+        projects: (worksRes.projects ?? []).map((p: any) => ({ id: Number(p.id), title: String(p.title) })),
+        events: (worksRes.events ?? []).map((e: any) => ({ id: Number(e.id), title: String(e.title) })),
+      });
+
       if (unitSlug === 'kurumsal-iletisim') {
-        const res = await apiRequest<{ items: CommContentItem[] }>('/unit-modules/comms/content').catch(() => ({ items: [] }));
+        const res = await apiRequest<{ items: CommContentItem[]; canApproveContent?: boolean }>(
+          '/unit-modules/comms/content',
+        ).catch(() => ({ items: [], canApproveContent: false }));
         setCommsItems(res.items);
+        setCommsCanApprove(Boolean(res.canApproveContent));
       } else if (unitSlug === 'insan-kaynaklari') {
         const res = await apiRequest<{ applications: HrApplicationRecord[] }>('/unit-modules/hr/applications').catch(() => ({ applications: [] }));
         setHrApps(res.applications);
@@ -156,33 +210,111 @@ export function UnitWorkspaceView({
   async function handleAddContent(e: React.FormEvent) {
     e.preventDefault();
     if (!newContentTitle.trim()) return;
-    await apiRequest('/unit-modules/comms/content', {
-      method: 'POST',
-      body: {
-        title: newContentTitle,
-        channel: newContentChannel,
-        scheduledFor: newContentDate || null,
-        copyText: newContentCopy,
-      },
-    });
-    setNewContentTitle('');
-    setNewContentCopy('');
-    setNewContentDate('');
-    await loadWorkspace();
+    setCommsError(null);
+    setCommsNotice(null);
+    try {
+      await apiRequest('/unit-modules/comms/content', {
+        method: 'POST',
+        body: {
+          title: newContentTitle,
+          channel: newContentChannel,
+          scheduledFor: newContentDate || null,
+          copyText: newContentCopy,
+          ownerId: newContentOwnerId ? Number(newContentOwnerId) : currentUser.id,
+          projectId: newContentProjectId ? Number(newContentProjectId) : null,
+          eventId: newContentEventId ? Number(newContentEventId) : null,
+        },
+      });
+      setNewContentTitle('');
+      setNewContentCopy('');
+      setNewContentDate('');
+      setNewContentProjectId('');
+      setNewContentEventId('');
+      setCommsNotice('İçerik kaydı yayın hattına eklendi.');
+      await loadWorkspace();
+    } catch (err: any) {
+      setCommsError(err?.message || 'İçerik kaydı oluşturulamadı.');
+    }
   }
 
-  async function handleMoveContentStage(id: number, stage: ContentStage) {
-    await apiRequest(`/unit-modules/comms/content/${id}`, {
-      method: 'PATCH',
-      body: { stage },
-    });
-    await loadWorkspace();
+  async function handleUpdateContent(id: number, patch: Record<string, unknown>, noticeMsg?: string) {
+    setCommsError(null);
+    setCommsNotice(null);
+    try {
+      await apiRequest(`/unit-modules/comms/content/${id}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      if (noticeMsg) setCommsNotice(noticeMsg);
+      await loadWorkspace();
+    } catch (err: any) {
+      setCommsError(err?.message || 'İçerik güncellenemedi.');
+    }
+  }
+
+  async function handleApproveContent(id: number) {
+    setCommsError(null);
+    setCommsNotice(null);
+    try {
+      await apiRequest(`/unit-modules/comms/content/${id}/approve`, { method: 'POST' });
+      setCommsNotice('İçerik kurumsal olarak onaylandı ve takvim görünümüne işlendi.');
+      await loadWorkspace();
+    } catch (err: any) {
+      setCommsError(err?.message || 'İçerik onaylanamadı.');
+    }
+  }
+
+  async function handleCreateCrossUnitRequest(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data?.unit?.id || !newReqTargetUnitId || !newReqTitle.trim() || reqBusy) return;
+    setReqBusy(true);
+    setReqError(null);
+    setReqNotice(null);
+    try {
+      const res = await apiRequest<{ code: string }>('/cross-unit-requests', {
+        method: 'POST',
+        body: {
+          requesterUnitId: data.unit.id,
+          targetUnitId: Number(newReqTargetUnitId),
+          requestType: newReqType,
+          title: newReqTitle.trim(),
+          description: newReqDesc.trim(),
+          dueDate: newReqDue || null,
+        },
+      });
+      setNewReqTitle('');
+      setNewReqDesc('');
+      setNewReqDue('');
+      setShowNewUnitReq(false);
+      setReqNotice(`Talep (${res.code}) hedef birim koordinatörüne iletildi.`);
+      await loadWorkspace();
+    } catch (err: any) {
+      setReqError(err?.message || 'Talep oluşturulamadı.');
+    } finally {
+      setReqBusy(false);
+    }
+  }
+
+  async function handleUpdateCrossUnitRequest(id: number, body: Record<string, unknown>, successMsg: string) {
+    setReqError(null);
+    setReqNotice(null);
+    try {
+      await apiRequest(`/cross-unit-requests/${id}`, {
+        method: 'PATCH',
+        body,
+      });
+      setReqNotice(successMsg);
+      await loadWorkspace();
+    } catch (err: any) {
+      setReqError(err?.message || 'Talep güncellenemedi.');
+    }
   }
 
   async function handleAddHrApp(e: React.FormEvent) {
     e.preventDefault();
     if (!newHrName.trim()) return;
     setHrNotice(null);
+    setHrError(null);
     await apiRequest('/unit-modules/hr/applications', {
       method: 'POST',
       body: {
@@ -203,12 +335,37 @@ export function UnitWorkspaceView({
 
   async function handleUpdateHrApp(id: number, patch: Record<string, unknown>, noticeMsg?: string) {
     setHrNotice(null);
+    setHrError(null);
     await apiRequest(`/unit-modules/hr/applications/${id}`, {
       method: 'PATCH',
       body: patch,
     });
     if (noticeMsg) setHrNotice(noticeMsg);
     await loadWorkspace();
+  }
+
+  async function handleOnboardHrApplicant(app: HrApplicationRecord) {
+    setHrNotice(null);
+    setHrError(null);
+    setHrOnboardBusyId(app.id);
+    try {
+      const targetSlug = hrOnboardUnits[app.id] || app.targetUnitSlug || 'kurumsal-iletisim';
+      const res = await apiRequest<{ createdTasks?: { code: string }[]; accountCreated?: boolean }>(
+        `/unit-modules/hr/applications/${app.id}/onboard`,
+        {
+          method: 'POST',
+          body: { targetUnitSlug: targetSlug, createOnboardingTasks: true },
+        },
+      );
+      setHrNotice(
+        `${app.applicantName} kabul edildi, hedef birime atandı ve ${res.createdTasks?.length ?? 2} oryantasyon görevi oluşturuldu.`,
+      );
+      await loadWorkspace();
+    } catch (err: any) {
+      setHrError(err?.message || 'Oryantasyon işlemi tamamlanamadı.');
+    } finally {
+      setHrOnboardBusyId(null);
+    }
   }
 
   async function handleAddRepertoire(e: React.FormEvent) {
@@ -400,42 +557,277 @@ export function UnitWorkspaceView({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 p-5 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22]">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">Birim Görev Akışı</h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigatePath('/tasks')}
-                  className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Tüm görevler</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              {tasks.length === 0 ? (
-                <p className="text-xs text-[#434655] dark:text-slate-400 py-6 text-center">Bu birime ait açık görev bulunmuyor.</p>
-              ) : (
-                <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
-                  {tasks.slice(0, 6).map((t: any) => (
-                    <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[#1A1C1C] dark:text-white truncate">
-                          <span className="font-mono text-[#434655] dark:text-slate-400 mr-2">{t.code}</span>
-                          {t.title}
-                        </p>
-                        <p className="text-[#434655] dark:text-slate-400 mt-0.5">
-                          {TASK_STATUS_LABELS[t.status as keyof typeof TASK_STATUS_LABELS] || t.status} ·{' '}
-                          {TASK_PRIORITY_LABELS[t.priority as keyof typeof TASK_PRIORITY_LABELS] || t.priority}
-                          {t.assigneeName ? ` · ${t.assigneeName}` : ''}
-                        </p>
-                      </div>
-                      <span className="font-mono text-[11px] text-[#434655] dark:text-slate-400 shrink-0">
-                        {formatIstanbulDate(t.dueDate)}
-                      </span>
-                    </div>
-                  ))}
+            <div className="lg:col-span-7 space-y-5">
+              <div className="p-5 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22]">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">Birim Görev Akışı</h2>
+                  <button
+                    type="button"
+                    onClick={() => onNavigatePath('/tasks')}
+                    className="text-xs font-semibold text-[#004AC6] dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Tüm görevler</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              )}
+                {tasks.length === 0 ? (
+                  <p className="text-xs text-[#434655] dark:text-slate-400 py-6 text-center">Bu birime ait açık görev bulunmuyor.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8E8E8] dark:divide-slate-800">
+                    {tasks.slice(0, 6).map((t: any) => (
+                      <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#1A1C1C] dark:text-white truncate">
+                            <span className="font-mono text-[#434655] dark:text-slate-400 mr-2">{t.code}</span>
+                            {t.title}
+                          </p>
+                          <p className="text-[#434655] dark:text-slate-400 mt-0.5">
+                            {TASK_STATUS_LABELS[t.status as keyof typeof TASK_STATUS_LABELS] || t.status} ·{' '}
+                            {TASK_PRIORITY_LABELS[t.priority as keyof typeof TASK_PRIORITY_LABELS] || t.priority}
+                            {t.assigneeName ? ` · ${t.assigneeName}` : ''}
+                          </p>
+                        </div>
+                        <span className="font-mono text-[11px] text-[#434655] dark:text-slate-400 shrink-0">
+                          {formatIstanbulDate(t.dueDate)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Stage 2D: Lightweight Cross-Unit Requests Hub */}
+              <div className="p-5 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#161B22] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-bold text-base text-[#1A1C1C] dark:text-white">
+                      Birimler Arası Talepler ({unitRequests.length})
+                    </h2>
+                    <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 text-[11px]">
+                      {(
+                        [
+                          { id: 'all', label: 'Tümü' },
+                          { id: 'incoming', label: 'Gelen' },
+                          { id: 'outgoing', label: 'Giden' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setReqDirection(opt.id)}
+                          className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${
+                            reqDirection === opt.id
+                              ? 'bg-white dark:bg-slate-800 text-[#004AC6] dark:text-blue-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewUnitReq((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>{showNewUnitReq ? 'Kapat' : 'Talep Aç'}</span>
+                  </button>
+                </div>
+
+                {reqNotice && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
+                    {reqNotice}
+                  </div>
+                )}
+                {reqError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+                    {reqError}
+                  </div>
+                )}
+
+                {showNewUnitReq && (
+                  <form
+                    onSubmit={handleCreateCrossUnitRequest}
+                    className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 space-y-2 text-xs"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        required
+                        aria-label="Hedef birim"
+                        value={newReqTargetUnitId}
+                        onChange={(e) => setNewReqTargetUnitId(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      >
+                        <option value="">Hedef birim seçin *</option>
+                        {allUnits
+                          .filter((u) => u.isActive && u.id !== unit.id)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
+                      </select>
+                      <select
+                        aria-label="Talep türü"
+                        value={newReqType}
+                        onChange={(e) => setNewReqType(e.target.value as any)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      >
+                        <option value="comms_content">İletişim / İçerik Talebi</option>
+                        <option value="hr_volunteer">Gönüllü / İK Desteği</option>
+                        <option value="event_info">Etkinlik Bilgisi</option>
+                        <option value="logistics">Lojistik / Teknik</option>
+                        <option value="general">Genel Talep</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={newReqTitle}
+                        onChange={(e) => setNewReqTitle(e.target.value)}
+                        placeholder="Talep başlığı *"
+                        className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      />
+                      <input
+                        type="date"
+                        value={newReqDue}
+                        onChange={(e) => setNewReqDue(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={newReqDesc}
+                      onChange={(e) => setNewReqDesc(e.target.value)}
+                      placeholder="Kısa açıklama (opsiyonel)..."
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={reqBusy || !newReqTargetUnitId || !newReqTitle.trim()}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#004AC6] hover:bg-[#003EA6] text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {reqBusy ? 'Gönderiliyor...' : 'Hedef Birime İlet'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {(() => {
+                  const filteredReqs = unitRequests.filter((r) => {
+                    if (reqDirection === 'incoming') return r.targetUnitId === unit.id;
+                    if (reqDirection === 'outgoing') return r.requesterUnitId === unit.id;
+                    return true;
+                  });
+                  if (filteredReqs.length === 0) {
+                    return (
+                      <p className="text-xs text-[#434655] dark:text-slate-400 py-3 text-center">
+                        Bu filtrede kayıtlı birimler arası talep bulunmuyor.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2">
+                      {filteredReqs.slice(0, 8).map((r) => {
+                        const isIncoming = r.targetUnitId === unit.id;
+                        return (
+                          <div
+                            key={r.id}
+                            className="p-3 rounded-xl bg-[#F9F9F9] dark:bg-slate-900/70 border border-[#E8E8E8] dark:border-slate-800 space-y-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-semibold text-[#1A1C1C] dark:text-white">
+                                  <span className="font-mono text-[11px] text-[#004AC6] dark:text-blue-400 mr-1.5">
+                                    {r.code}
+                                  </span>
+                                  {r.title}
+                                </p>
+                                <p className="text-[11px] text-[#434655] dark:text-slate-400 mt-0.5">
+                                  {isIncoming
+                                    ? `Gelen · ${r.requesterUnitName?.replace(' Koordinatörlüğü', '') || r.requesterName}`
+                                    : `Giden → ${r.targetUnitName.replace(' Koordinatörlüğü', '')}`}
+                                  {r.projectTitle ? ` · Proje: ${r.projectTitle}` : ''}
+                                  {r.eventTitle ? ` · Etkinlik: ${r.eventTitle}` : ''}
+                                  {r.dueDate ? ` · ${formatIstanbulDate(r.dueDate)}` : ''}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                                  r.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : r.status === 'in_progress'
+                                      ? 'bg-blue-50 text-[#004AC6] dark:bg-blue-950/40 dark:text-blue-300'
+                                      : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {r.status === 'completed'
+                                  ? 'Tamamlandı'
+                                  : r.status === 'in_progress'
+                                    ? 'İşlemde'
+                                    : r.status === 'declined'
+                                      ? 'Reddedildi'
+                                      : 'Açık'}
+                              </span>
+                            </div>
+                            {isIncoming && r.status !== 'completed' && r.status !== 'declined' && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                {!r.linkedTaskId && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleUpdateCrossUnitRequest(
+                                        r.id,
+                                        { convertTo: 'task' },
+                                        `${r.code} birim görevine dönüştürüldü.`,
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 hover:border-[#004AC6] cursor-pointer"
+                                  >
+                                    + Göreve Dönüştür
+                                  </button>
+                                )}
+                                {unit.slug === 'kurumsal-iletisim' && !r.linkedContentId && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleUpdateCrossUnitRequest(
+                                        r.id,
+                                        { convertTo: 'comms_content' },
+                                        `${r.code} İçerik Stüdyosuna aktarıldı.`,
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-[11px] font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                                  >
+                                    + İçerik Stüdyosuna Aktar
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleUpdateCrossUnitRequest(
+                                      r.id,
+                                      { status: 'completed' },
+                                      `${r.code} tamamlandı olarak işaretlendi.`,
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Tamamla
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
             <div className="lg:col-span-5 space-y-5">
@@ -485,95 +877,202 @@ export function UnitWorkspaceView({
 
       {/* KURUMSAL İLETİŞİM: CONTENT STUDIO */}
       {activeModule === 'content_studio' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form
-            onSubmit={handleAddContent}
-            className="lg:col-span-4 p-5 rounded border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-3 h-fit"
-          >
-            <h2 className="font-bold text-lg flex items-center gap-2">
-              <Sparkles className="w-4 h-4" />
-              <span>Yeni İçerik / Basın Bülteni</span>
-            </h2>
-            <input
-              type="text"
-              required
-              value={newContentTitle}
-              onChange={(e) => setNewContentTitle(e.target.value)}
-              placeholder="İçerik başlığı"
-              className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={newContentChannel}
-                onChange={(e) => setNewContentChannel(e.target.value as any)}
-                className="px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
-              >
-                <option value="instagram">Instagram</option>
-                <option value="linkedin">LinkedIn</option>
-                <option value="press_release">Basın Bülteni</option>
-                <option value="website">Web Sitesi</option>
-                <option value="newsletter">Bülten</option>
-              </select>
-              <input
-                type="date"
-                value={newContentDate}
-                onChange={(e) => setNewContentDate(e.target.value)}
-                className="px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
-              />
+        <div className="space-y-4">
+          {commsNotice && (
+            <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-800 dark:text-emerald-300">
+              {commsNotice}
             </div>
-            <textarea
-              rows={3}
-              value={newContentCopy}
-              onChange={(e) => setNewContentCopy(e.target.value)}
-              placeholder="Taslak yayın metni..."
-              className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded"
-            />
-            <button
-              type="submit"
-              className="w-full py-2 rounded bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-medium flex items-center justify-center gap-1.5"
+          )}
+          {commsError && (
+            <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+              {commsError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleAddContent}
+              className="lg:col-span-4 p-5 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-3 h-fit"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>İçerik Hattına Ekle</span>
-            </button>
-          </form>
-
-          <div className="lg:col-span-8 space-y-3">
-            {commsItems.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[#434655] border border-[#E8E8E8] dark:border-slate-800 rounded">
-                Henüz içerik kaydı bulunmuyor.
-              </div>
-            ) : (
-              commsItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-4 rounded border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-2.5"
+              <h2 className="font-bold text-lg flex items-center gap-2 text-[#1A1C1C] dark:text-white">
+                <Sparkles className="w-4 h-4 text-[#004AC6]" />
+                <span>Yeni İçerik / Basın Bülteni</span>
+              </h2>
+              <input
+                type="text"
+                required
+                value={newContentTitle}
+                onChange={(e) => setNewContentTitle(e.target.value)}
+                placeholder="İçerik başlığı"
+                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={newContentChannel}
+                  onChange={(e) => setNewContentChannel(e.target.value as any)}
+                  className="px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium">{item.title}</p>
-                      <p className="text-[11px] font-mono text-[#434655] mt-0.5">
-                        {item.channel.toUpperCase()} · Planlanan: {formatIstanbulDate(item.scheduledFor)}
-                      </p>
-                    </div>
-                    <select
-                      aria-label="İçerik aşaması"
-                      value={item.stage}
-                      onChange={(e) => handleMoveContentStage(item.id, e.target.value as ContentStage)}
-                      className="px-2.5 py-1 text-xs bg-[#F3F3F3] dark:bg-[#1E1E24] border border-[#E8E8E8] dark:border-slate-700 rounded"
-                    >
-                      {CONTENT_STAGES.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {item.copyText && (
-                    <p className="text-xs text-[#434655] dark:text-[#94A3B8] leading-relaxed">{item.copyText}</p>
-                  )}
+                  <option value="instagram">Instagram</option>
+                  <option value="linkedin">LinkedIn</option>
+                  <option value="press_release">Basın Bülteni</option>
+                  <option value="website">Web Sitesi</option>
+                  <option value="newsletter">Bülten</option>
+                </select>
+                <input
+                  type="date"
+                  aria-label="Planlanan yayın tarihi"
+                  value={newContentDate}
+                  onChange={(e) => setNewContentDate(e.target.value)}
+                  className="px-2.5 py-2 text-xs font-mono bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+                />
+              </div>
+              <select
+                aria-label="İçerik sorumlusu"
+                value={newContentOwnerId}
+                onChange={(e) => setNewContentOwnerId(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+              >
+                <option value={currentUser.id}>Sorumlu: {currentUser.fullName}</option>
+                {users
+                  .filter((u) => u.id !== currentUser.id)
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      Sorumlu: {u.fullName}
+                    </option>
+                  ))}
+              </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  aria-label="Bağlı proje"
+                  value={newContentProjectId}
+                  onChange={(e) => setNewContentProjectId(e.target.value)}
+                  className="px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+                >
+                  <option value="">Proje (opsiyonel)</option>
+                  {worksRefs.projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Bağlı etkinlik"
+                  value={newContentEventId}
+                  onChange={(e) => setNewContentEventId(e.target.value)}
+                  className="px-2.5 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+                >
+                  <option value="">Etkinlik (opsiyonel)</option>
+                  {worksRefs.events.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                rows={3}
+                value={newContentCopy}
+                onChange={(e) => setNewContentCopy(e.target.value)}
+                placeholder="Taslak yayın metni..."
+                className="w-full px-3 py-2 text-xs bg-[#F9F9F9] dark:bg-[#0D1117] border border-[#E8E8E8] dark:border-slate-700 rounded-xl"
+              />
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>İçerik Hattına Ekle</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-8 space-y-3">
+              {commsItems.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[#434655] border border-[#E8E8E8] dark:border-slate-800 rounded-2xl">
+                  Henüz içerik kaydı bulunmuyor.
                 </div>
-              ))
-            )}
+              ) : (
+                commsItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-4 rounded-2xl border border-[#E8E8E8] dark:border-slate-800 bg-white dark:bg-[#111622] space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-semibold text-[#1A1C1C] dark:text-white">{item.title}</p>
+                          {item.approvalStatus === 'approved' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                              <ShieldCheck className="w-3 h-3" /> Onaylandı
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                              Onay Bekliyor
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-mono text-[#434655] dark:text-slate-400 mt-0.5">
+                          {item.channel.toUpperCase()} · Yayın: {formatIstanbulDate(item.scheduledFor)}
+                          {item.ownerName ? ` · Sorumlu: ${item.ownerName}` : ''}
+                        </p>
+                        {(item.projectTitle || item.eventTitle) && (
+                          <p className="text-[11px] text-[#004AC6] dark:text-blue-400 mt-0.5">
+                            {item.projectTitle ? `Proje: ${item.projectTitle}` : ''}
+                            {item.projectTitle && item.eventTitle ? ' · ' : ''}
+                            {item.eventTitle ? `Etkinlik: ${item.eventTitle}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label="İçerik sorumlusu değiştir"
+                          value={item.ownerId ?? ''}
+                          onChange={(e) =>
+                            void handleUpdateContent(
+                              item.id,
+                              { ownerId: e.target.value ? Number(e.target.value) : null },
+                              'İçerik sorumlusu güncellendi.',
+                            )
+                          }
+                          className="px-2 py-1 text-[11px] bg-[#F3F3F3] dark:bg-[#1E1E24] border border-[#E8E8E8] dark:border-slate-700 rounded-lg max-w-[140px]"
+                        >
+                          <option value="">Sorumlu</option>
+                          {users.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="İçerik aşaması"
+                          value={item.stage}
+                          onChange={(e) =>
+                            void handleUpdateContent(item.id, { stage: e.target.value as ContentStage })
+                          }
+                          className="px-2.5 py-1 text-xs bg-[#F3F3F3] dark:bg-[#1E1E24] border border-[#E8E8E8] dark:border-slate-700 rounded-lg"
+                        >
+                          {CONTENT_STAGES.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </select>
+                        {commsCanApprove && item.approvalStatus !== 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleApproveContent(item.id)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" /> Onayla
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {item.copyText && (
+                      <p className="text-xs text-[#434655] dark:text-[#94A3B8] leading-relaxed">{item.copyText}</p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -591,6 +1090,11 @@ export function UnitWorkspaceView({
           {hrNotice && (
             <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-800 dark:text-emerald-300">
               {hrNotice}
+            </div>
+          )}
+          {hrError && (
+            <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+              {hrError}
             </div>
           )}
 
@@ -752,6 +1256,52 @@ export function UnitWorkspaceView({
                             </button>
                           </div>
                         </div>
+                      </div>
+
+                      {/* Stage 2D: 1-Click Volunteer Acceptance -> Unit Assignment -> Onboarding Tasks (Zero PII leakage) */}
+                      <div className="pt-2 border-t border-[#E2E8F0] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {app.onboardedUserId ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 font-semibold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Oryantasyon Başlatıldı ({targetUnitLabel})
+                          </span>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                aria-label={`${app.applicantName} atanacak birim`}
+                                value={hrOnboardUnits[app.id] ?? app.targetUnitSlug ?? 'kurumsal-iletisim'}
+                                onChange={(e) =>
+                                  setHrOnboardUnits((prev) => ({ ...prev, [app.id]: e.target.value }))
+                                }
+                                className="px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs"
+                              >
+                                {(allUnits.length > 0
+                                  ? allUnits.filter((u) => u.isActive)
+                                  : [{ id: 0, slug: 'kurumsal-iletisim', name: 'Kurumsal İletişim Koordinatörlüğü' }]
+                                ).map((u) => (
+                                  <option key={u.slug} value={u.slug}>
+                                    {u.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={hrOnboardBusyId === app.id}
+                                onClick={() => void handleOnboardHrApplicant(app)}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <UserPlus className="w-3.5 h-3.5" />
+                                <span>
+                                  {hrOnboardBusyId === app.id ? 'İşleniyor...' : 'Kabul Et & Birime Ata'}
+                                </span>
+                              </button>
+                            </div>
+                            <span className="text-[11px] text-[#434655] dark:text-slate-400">
+                              Kişisel notlar aktarılmadan 2 standart oryantasyon görevi açılır.
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {app.onboardingChecklist.length > 0 && (
@@ -1175,40 +1725,154 @@ export function UnitWorkspaceView({
                       )}
 
                       {agendaItems.length > 0 && (
-                        <div className="space-y-1 text-xs">
+                        <div className="space-y-1.5 text-xs">
                           <p className="font-mono text-[10px] uppercase text-[#434655] dark:text-slate-400">
-                            Gündem Maddeleri
+                            Gündem Maddeleri (Sorumlu & Tarih ile Göreve Dönüştür)
                           </p>
-                          {agendaItems.map((item, idx) => (
-                            <div key={idx} className="flex items-center justify-between gap-2 py-1">
-                              <span className="text-[#1A1C1C] dark:text-slate-200">
-                                {idx + 1}. {item}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const res = await apiRequest<{ code?: string }>(
-                                      `/meetings/${m.id}/action-to-task`,
-                                      {
-                                        method: 'POST',
-                                        body: { title: item, unitId: unit.id, assigneeId: currentUser.id },
-                                      },
-                                    );
-                                    setUnitMeetNotice(
-                                      `"${item}" maddesi birim görevine dönüştürüldü${res.code ? ` (${res.code})` : ''}.`,
-                                    );
-                                    await loadWorkspace();
-                                  } catch (err: any) {
-                                    setUnitMeetError(err?.message || 'Görev oluşturulamadı.');
-                                  }
-                                }}
-                                className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                          {agendaItems.map((item, idx) => {
+                            const mKey = `${m.id}-${idx}`;
+                            const isOpen = convertingMeetKey === mKey;
+                            return (
+                              <div key={idx} className="py-1 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[#1A1C1C] dark:text-slate-200">
+                                    {idx + 1}. {item}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isOpen) {
+                                        setConvertingMeetKey(null);
+                                      } else {
+                                        setConvertingMeetKey(mKey);
+                                        setMeetActionAssigneeId(String(currentUser.id));
+                                        setMeetActionDueDate('');
+                                        setMeetActionProjectId('');
+                                      }
+                                    }}
+                                    className="text-[11px] font-semibold text-[#004AC6] dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                                  >
+                                    {isOpen ? 'Kapat' : '+ Göreve Dönüştür'}
+                                  </button>
+                                </div>
+                                {isOpen && (
+                                  <div className="p-2 rounded-xl bg-[#F9F9F9] dark:bg-slate-900 border border-[#E8E8E8] dark:border-slate-700 grid grid-cols-1 sm:grid-cols-4 gap-1.5">
+                                    <select
+                                      aria-label="Sorumlu kişi"
+                                      value={meetActionAssigneeId}
+                                      onChange={(e) => setMeetActionAssigneeId(e.target.value)}
+                                      className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]"
+                                    >
+                                      <option value={currentUser.id}>Ben ({currentUser.fullName})</option>
+                                      {users
+                                        .filter((u) => u.id !== currentUser.id)
+                                        .map((u) => (
+                                          <option key={u.id} value={u.id}>
+                                            {u.fullName}
+                                          </option>
+                                        ))}
+                                    </select>
+                                    <input
+                                      type="date"
+                                      aria-label="Teslim tarihi"
+                                      value={meetActionDueDate}
+                                      onChange={(e) => setMeetActionDueDate(e.target.value)}
+                                      className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[11px]"
+                                    />
+                                    <select
+                                      aria-label="İlgili proje"
+                                      value={meetActionProjectId}
+                                      onChange={(e) => setMeetActionProjectId(e.target.value)}
+                                      className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]"
+                                    >
+                                      <option value="">Proje (opsiyonel)</option>
+                                      {worksRefs.projects.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.title}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          const res = await apiRequest<{ code?: string }>(
+                                            `/meetings/${m.id}/action-to-task`,
+                                            {
+                                              method: 'POST',
+                                              body: {
+                                                title: item,
+                                                unitId: unit.id,
+                                                assigneeId: meetActionAssigneeId ? Number(meetActionAssigneeId) : currentUser.id,
+                                                dueDate: meetActionDueDate || null,
+                                                projectId: meetActionProjectId ? Number(meetActionProjectId) : null,
+                                              },
+                                            },
+                                          );
+                                          setConvertingMeetKey(null);
+                                          setUnitMeetNotice(
+                                            `"${item}" maddesi birim görevine dönüştürüldü${res.code ? ` (${res.code})` : ''}.`,
+                                          );
+                                          await loadWorkspace();
+                                        } catch (err: any) {
+                                          setUnitMeetError(err?.message || 'Görev oluşturulamadı.');
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-[#004AC6] hover:bg-[#003EA6] text-white font-semibold text-[11px] cursor-pointer"
+                                    >
+                                      Görevi Aç
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(m.linkedTasks?.length ?? 0) > 0 && (
+                        <div className="pt-2 border-t border-[#E8E8E8]/60 dark:border-slate-800 space-y-1 text-xs">
+                          <p className="font-mono text-[10px] uppercase text-[#434655] dark:text-slate-400">
+                            Toplantıya Bağlı Görevler ({m.linkedTasks.length})
+                          </p>
+                          {m.linkedTasks.map((t: any) => {
+                            const done = t.status === 'completed';
+                            return (
+                              <div
+                                key={t.id}
+                                className="flex items-center justify-between gap-2 py-1 px-2 rounded-lg bg-[#F9F9F9] dark:bg-slate-900/70"
                               >
-                                + Göreve Dönüştür
-                              </button>
-                            </div>
-                          ))}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiRequest(`/tasks/${t.id}`, {
+                                      method: 'PATCH',
+                                      body: { status: done ? 'in_progress' : 'completed' },
+                                    });
+                                    await loadWorkspace();
+                                  }}
+                                  className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                                >
+                                  <span
+                                    className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 text-[10px] ${
+                                      done
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : 'border-slate-300 dark:border-slate-600'
+                                    }`}
+                                  >
+                                    {done ? '✓' : ''}
+                                  </span>
+                                  <span className={`truncate ${done ? 'line-through text-slate-400' : 'text-[#1A1C1C] dark:text-slate-200'}`}>
+                                    <span className="font-mono text-[10px] text-[#434655] mr-1">{t.code}</span>
+                                    {t.title}
+                                  </span>
+                                </button>
+                                <span className={`text-[10px] shrink-0 ${done ? 'text-emerald-600' : 'text-[#004AC6]'}`}>
+                                  {done ? 'Tamamlandı' : t.status === 'in_progress' ? 'Devam Ediyor' : 'Planlandı'}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
 

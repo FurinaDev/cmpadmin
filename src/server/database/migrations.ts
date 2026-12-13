@@ -11,7 +11,7 @@ function hasColumn(db: Database.Database, table: string, column: string): boolea
   return cols.some((c) => c.name === column);
 }
 
-const MIGRATIONS: Migration[] = [
+export const MIGRATIONS: Migration[] = [
   {
     version: '001_cmp_core_evolution_tables',
     description: 'Add password resets, CMP Connect, Projects, Events, Surveys, Unit modules, Mail Center, Score files & annotations',
@@ -1392,6 +1392,941 @@ const MIGRATIONS: Migration[] = [
         );
         CREATE INDEX IF NOT EXISTS idx_project_updates_proj ON project_updates(project_id, entry_date DESC, id DESC);
       `);
+    },
+  },
+  {
+    version: '009_v300_org_membership_and_board_model',
+    description:
+      'Stage 1A: Allow multi-unit coordinators (safely drop UNIQUE on active_unit_coordinators.user_id while preserving all rows), add independent executive_board_members, executive_board_settings (assignable chairperson), and executive_board_membership_history',
+    up: (db) => {
+      // 1. Rebuild active_unit_coordinators WITHOUT UNIQUE(user_id) only if a unique constraint on user_id exists.
+      // Preserves 100% of existing coordinator assignments atomically.
+      const tableInfo = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'active_unit_coordinators'")
+        .get() as { sql?: string } | undefined;
+      const ddl = tableInfo?.sql || '';
+      const hasUniqueOnUserId = /user_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(ddl) || /UNIQUE\s*\(\s*user_id\s*\)/i.test(ddl);
+
+      if (hasUniqueOnUserId) {
+        const fkBefore = db.pragma('foreign_keys', { simple: true });
+        db.pragma('foreign_keys = OFF');
+        try {
+          const rebuildTx = db.transaction(() => {
+            db.exec(`
+              CREATE TABLE active_unit_coordinators_v300 (
+                unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                assigned_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
+              );
+              INSERT INTO active_unit_coordinators_v300 (unit_id, user_id, assigned_by, assigned_at)
+              SELECT unit_id, user_id, assigned_by, assigned_at FROM active_unit_coordinators;
+              DROP TABLE active_unit_coordinators;
+              ALTER TABLE active_unit_coordinators_v300 RENAME TO active_unit_coordinators;
+            `);
+          });
+          rebuildTx();
+        } finally {
+          db.pragma(`foreign_keys = ${fkBefore ? 'ON' : 'OFF'}`);
+        }
+      }
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_auc_user ON active_unit_coordinators(user_id);
+
+        CREATE TABLE IF NOT EXISTS executive_board_members (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+          membership_type TEXT NOT NULL DEFAULT 'appointed'
+            CHECK (membership_type IN ('appointed', 'ex_officio')),
+          seat_title TEXT NOT NULL DEFAULT 'Yürütme Kurulu Üyesi',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          appointed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          appointed_at TEXT NOT NULL DEFAULT (datetime('now')),
+          removed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          removed_at TEXT,
+          notes TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_ebm_active ON executive_board_members(is_active, user_id);
+
+        CREATE TABLE IF NOT EXISTS executive_board_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          chairperson_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          chairperson_source TEXT NOT NULL DEFAULT 'secretary_general_default'
+            CHECK (chairperson_source IN ('secretary_general_default', 'assigned')),
+          chairperson_assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          chairperson_assigned_at TEXT,
+          voting_policy_json TEXT,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT OR IGNORE INTO executive_board_settings (id, chairperson_source)
+        VALUES (1, 'secretary_general_default');
+
+        CREATE TABLE IF NOT EXISTS executive_board_membership_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          action TEXT NOT NULL
+            CHECK (action IN ('appointed', 'removed', 'chair_assigned', 'chair_reset_default')),
+          performed_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_ebmh_created ON executive_board_membership_history(id DESC);
+      `);
+    },
+  },
+  {
+    version: '010_v310_task_relations_journey_roadmap',
+    description:
+      'Stage 2B & Stage 3: Add real tasks.project_id and tasks.meeting_id foreign-key relations with safe exact-match legacy backfill, plus separate cmp_journey_events (3A) and cmp_os_roadmap_items (3B) tables',
+    up: (db) => {
+      const hasTable = (name: string) =>
+        Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+      if (hasTable('tasks')) {
+        if (!hasColumn(db, 'tasks', 'project_id')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'tasks', 'meeting_id')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN meeting_id INTEGER REFERENCES board_meetings(id) ON DELETE SET NULL`);
+        }
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
+          CREATE INDEX IF NOT EXISTS idx_tasks_meeting_id ON tasks(meeting_id);
+        `);
+
+        // Safe unambiguous legacy backfill: link ONLY when TRIM(LOWER(project_name)) uniquely matches
+        // a single project's exact code or exact title. Never guesses ambiguous or partial matches.
+        if (hasTable('projects')) {
+          db.exec(`
+            UPDATE tasks
+            SET project_id = (
+              SELECT p.id
+              FROM projects p
+              WHERE LOWER(TRIM(p.code)) = LOWER(TRIM(tasks.project_name))
+              LIMIT 1
+            )
+            WHERE project_id IS NULL
+              AND TRIM(COALESCE(project_name, '')) <> ''
+              AND (
+                SELECT COUNT(*) FROM projects p
+                WHERE LOWER(TRIM(p.code)) = LOWER(TRIM(tasks.project_name))
+              ) = 1;
+
+            UPDATE tasks
+            SET project_id = (
+              SELECT p.id
+              FROM projects p
+              WHERE LOWER(TRIM(p.title)) = LOWER(TRIM(tasks.project_name))
+              LIMIT 1
+            )
+            WHERE project_id IS NULL
+              AND TRIM(COALESCE(project_name, '')) <> ''
+              AND (
+                SELECT COUNT(*) FROM projects p
+                WHERE LOWER(TRIM(p.title)) = LOWER(TRIM(tasks.project_name))
+              ) = 1;
+          `);
+        }
+      }
+
+      // Stage 3A: CMP'nin Yolculuğu (Institutional Historical & Future Timeline)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cmp_journey_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_date TEXT NOT NULL,
+          date_precision TEXT NOT NULL DEFAULT 'day'
+            CHECK (date_precision IN ('day', 'month', 'year')),
+          title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'milestone'
+            CHECK (category IN ('founding', 'event_concert', 'project', 'artistic_production', 'new_unit', 'meeting_decision', 'collaboration', 'milestone')),
+          short_summary TEXT NOT NULL DEFAULT '',
+          detailed_description TEXT NOT NULL DEFAULT '',
+          related_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+          related_event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+          related_unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          document_url TEXT NOT NULL DEFAULT '',
+          document_label TEXT NOT NULL DEFAULT '',
+          visibility TEXT NOT NULL DEFAULT 'internal_all'
+            CHECK (visibility IN ('public_all', 'internal_all', 'board_and_coordinators', 'executives_only')),
+          is_future_plan INTEGER NOT NULL DEFAULT 0,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_journey_date ON cmp_journey_events(is_archived, event_date ASC, id ASC);
+        CREATE INDEX IF NOT EXISTS idx_journey_cat ON cmp_journey_events(category, visibility);
+
+        -- Stage 3B: CMP OS Gelişim Yol Haritası (Software Development Roadmap — separate data model)
+        CREATE TABLE IF NOT EXISTS cmp_os_roadmap_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          phase_code TEXT NOT NULL,
+          phase_order INTEGER NOT NULL DEFAULT 10,
+          milestone_label TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          short_description TEXT NOT NULL DEFAULT '',
+          technical_details TEXT NOT NULL DEFAULT '',
+          planned_date TEXT,
+          completed_date TEXT,
+          status TEXT NOT NULL DEFAULT 'planned'
+            CHECK (status IN ('planned', 'in_progress', 'completed', 'deferred', 'blocked')),
+          owner_label TEXT NOT NULL DEFAULT '',
+          progress_note TEXT NOT NULL DEFAULT '',
+          progress_pct INTEGER,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_roadmap_order ON cmp_os_roadmap_items(is_archived, phase_order ASC, id ASC);
+      `);
+    },
+  },
+  {
+    version: '011_v320_cross_unit_process_integration',
+    description:
+      'Stage 2D: Connect events->projects/owner/post-notes, tasks->events/due_date_locked, comms->projects/events/approval, hr_applications->onboarded_user, notifications.dedupe_key, and cross_unit_requests',
+    up: (db) => {
+      const hasTable = (name: string) =>
+        Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+      if (hasTable('events')) {
+        if (!hasColumn(db, 'events', 'project_id')) {
+          db.exec(`ALTER TABLE events ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'events', 'owner_id')) {
+          db.exec(`ALTER TABLE events ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'events', 'post_event_notes')) {
+          db.exec(`ALTER TABLE events ADD COLUMN post_event_notes TEXT NOT NULL DEFAULT ''`);
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_events_project_id ON events(project_id)`);
+      }
+
+      if (hasTable('tasks')) {
+        if (!hasColumn(db, 'tasks', 'event_id')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'tasks', 'due_date_locked')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN due_date_locked INTEGER NOT NULL DEFAULT 0`);
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_event_id ON tasks(event_id)`);
+      }
+
+      if (hasTable('comm_content_items')) {
+        if (!hasColumn(db, 'comm_content_items', 'project_id')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'comm_content_items', 'event_id')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'comm_content_items', 'request_id')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN request_id INTEGER`);
+        }
+        if (!hasColumn(db, 'comm_content_items', 'approval_status')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'not_required'`);
+        }
+        if (!hasColumn(db, 'comm_content_items', 'approver_id')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'comm_content_items', 'approved_at')) {
+          db.exec(`ALTER TABLE comm_content_items ADD COLUMN approved_at TEXT`);
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_cci_project_event ON comm_content_items(project_id, event_id)`);
+      }
+
+      if (hasTable('hr_applications')) {
+        if (!hasColumn(db, 'hr_applications', 'onboarded_user_id')) {
+          db.exec(`ALTER TABLE hr_applications ADD COLUMN onboarded_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'hr_applications', 'onboarded_at')) {
+          db.exec(`ALTER TABLE hr_applications ADD COLUMN onboarded_at TEXT`);
+        }
+      }
+
+      if (hasTable('notifications')) {
+        if (!hasColumn(db, 'notifications', 'dedupe_key')) {
+          db.exec(`ALTER TABLE notifications ADD COLUMN dedupe_key TEXT`);
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_notifications_user_dedupe ON notifications(user_id, dedupe_key)`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cross_unit_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          code TEXT NOT NULL UNIQUE,
+          requester_unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          target_unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+          project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+          event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          request_type TEXT NOT NULL DEFAULT 'general'
+            CHECK (request_type IN ('general', 'comms_content', 'hr_volunteer', 'event_info', 'logistics')),
+          status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'in_progress', 'completed', 'declined')),
+          priority TEXT NOT NULL DEFAULT 'normal'
+            CHECK (priority IN ('low', 'normal', 'high', 'critical')),
+          requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          due_date TEXT,
+          response_note TEXT NOT NULL DEFAULT '',
+          linked_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+          linked_content_id INTEGER REFERENCES comm_content_items(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_cur_target_status ON cross_unit_requests(target_unit_id, status, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_cur_project_event ON cross_unit_requests(project_id, event_id);
+      `);
+    },
+  },
+  {
+    version: '012_v330_board_voting_approvals_workspace',
+    description:
+      'Stages 4, 5 & 6B: Add board_agenda_proposals, board_resolution_votes, resolution voting/execution fields, tasks.resolution_id FK + dedupe key, approval_routing_policies, and bidirectional Google Calendar sync metadata',
+    up: (db) => {
+      const hasTable = (name: string) =>
+        Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+      // Stage 4A: Executive Board Agenda Proposals
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS board_agenda_proposals (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          meeting_id INTEGER REFERENCES board_meetings(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          proposed_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          status TEXT NOT NULL DEFAULT 'proposed'
+            CHECK (status IN ('proposed', 'accepted', 'deferred', 'rejected')),
+          review_note TEXT NOT NULL DEFAULT '',
+          reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_bap_meeting_status ON board_agenda_proposals(meeting_id, status, id DESC);
+      `);
+
+      // Stage 4B: Configurable Voting Fields on board_resolutions + board_resolution_votes
+      if (hasTable('board_resolutions')) {
+        if (!hasColumn(db, 'board_resolutions', 'proposal_title')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN proposal_title TEXT NOT NULL DEFAULT ''`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'voting_status')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN voting_status TEXT NOT NULL DEFAULT 'not_opened'`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'voting_opened_at')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN voting_opened_at TEXT`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'voting_closes_at')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN voting_closes_at TEXT`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'voting_closed_at')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN voting_closed_at TEXT`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'voting_result_summary_json')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN voting_result_summary_json TEXT`);
+        }
+        if (!hasColumn(db, 'board_resolutions', 'execution_status')) {
+          db.exec(`ALTER TABLE board_resolutions ADD COLUMN execution_status TEXT NOT NULL DEFAULT 'not_started'`);
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS board_resolution_votes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          resolution_id INTEGER NOT NULL REFERENCES board_resolutions(id) ON DELETE CASCADE,
+          voter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          vote TEXT NOT NULL CHECK (vote IN ('approve', 'reject', 'abstain')),
+          vote_weight REAL NOT NULL DEFAULT 1,
+          rationale TEXT NOT NULL DEFAULT '',
+          voted_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(resolution_id, voter_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_brv_resolution ON board_resolution_votes(resolution_id, vote);
+      `);
+
+      // Stage 4C: Real tasks.resolution_id FK + deduplication key
+      if (hasTable('tasks')) {
+        if (!hasColumn(db, 'tasks', 'resolution_id')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN resolution_id INTEGER REFERENCES board_resolutions(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'tasks', 'resolution_item_key')) {
+          db.exec(`ALTER TABLE tasks ADD COLUMN resolution_item_key TEXT`);
+        }
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_tasks_resolution_id ON tasks(resolution_id);
+          CREATE INDEX IF NOT EXISTS idx_tasks_resolution_item ON tasks(resolution_id, resolution_item_key);
+        `);
+      }
+
+      // Stage 5: Non-destructive Unified Approval Center metadata & configurable routing policies
+      if (hasTable('approvals')) {
+        if (!hasColumn(db, 'approvals', 'due_date')) {
+          db.exec(`ALTER TABLE approvals ADD COLUMN due_date TEXT`);
+        }
+        if (!hasColumn(db, 'approvals', 'project_id')) {
+          db.exec(`ALTER TABLE approvals ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'approvals', 'event_id')) {
+          db.exec(`ALTER TABLE approvals ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS approval_routing_policies (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          policy_key TEXT NOT NULL UNIQUE,
+          label TEXT NOT NULL,
+          approver_scope TEXT NOT NULL DEFAULT 'unit_coordinator'
+            CHECK (approver_scope IN ('unit_coordinator', 'comms_coordinator', 'secretary_general', 'general_artistic_director', 'executive_board', 'executives')),
+          require_revision_note INTEGER NOT NULL DEFAULT 1,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT OR IGNORE INTO approval_routing_policies (policy_key, label, approver_scope) VALUES
+          ('unit_operational', 'Birim İçi Operasyonel Talepler', 'unit_coordinator'),
+          ('comms_content', 'Kurumsal İletişim Yayın Onayı', 'comms_coordinator'),
+          ('secretariat_admin', 'Genel Sekreterlik İdari & Koordinasyon Onayları', 'secretary_general'),
+          ('artistic_strategic', 'Sanatsal & Stratejik Onaylar', 'general_artistic_director'),
+          ('outbound_mail', 'Kurumsal Dış E-posta Gönderim Onayı', 'unit_coordinator'),
+          ('automation_critical', 'Kritik Otomasyon İnsan Onayı', 'executives');
+      `);
+
+      // Stage 6B: Bidirectional Google Calendar sync conflict/retry metadata
+      if (hasTable('calendar_events')) {
+        if (!hasColumn(db, 'calendar_events', 'google_etag')) {
+          db.exec(`ALTER TABLE calendar_events ADD COLUMN google_etag TEXT NOT NULL DEFAULT ''`);
+        }
+        if (!hasColumn(db, 'calendar_events', 'google_updated_at')) {
+          db.exec(`ALTER TABLE calendar_events ADD COLUMN google_updated_at TEXT`);
+        }
+        if (!hasColumn(db, 'calendar_events', 'sync_conflict_note')) {
+          db.exec(`ALTER TABLE calendar_events ADD COLUMN sync_conflict_note TEXT NOT NULL DEFAULT ''`);
+        }
+        if (!hasColumn(db, 'calendar_events', 'sync_retry_count')) {
+          db.exec(`ALTER TABLE calendar_events ADD COLUMN sync_retry_count INTEGER NOT NULL DEFAULT 0`);
+        }
+      }
+
+      if (hasTable('google_workspace_connections')) {
+        if (!hasColumn(db, 'google_workspace_connections', 'calendar_sync_token')) {
+          db.exec(`ALTER TABLE google_workspace_connections ADD COLUMN calendar_sync_token TEXT NOT NULL DEFAULT ''`);
+        }
+        if (!hasColumn(db, 'google_workspace_connections', 'last_calendar_pull_at')) {
+          db.exec(`ALTER TABLE google_workspace_connections ADD COLUMN last_calendar_pull_at TEXT`);
+        }
+      }
+    },
+  },
+  {
+    version: '013_v340_stage10_institutional_expansion',
+    description:
+      'Stage 10B-10F: Knowledge memory links, project/event budgets & sponsorships, sustainable volunteer capacity/training, event/project impact reports, and unified artistic production chain links',
+    up: (db) => {
+      const hasTable = (name: string) =>
+        Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name));
+
+      // 10B: Institutional Memory links on knowledge_articles (zero duplicate files)
+      if (hasTable('knowledge_articles')) {
+        if (!hasColumn(db, 'knowledge_articles', 'project_id')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'knowledge_articles', 'event_id')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'knowledge_articles', 'resolution_id')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN resolution_id INTEGER REFERENCES board_resolutions(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'knowledge_articles', 'meeting_id')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN meeting_id INTEGER REFERENCES board_meetings(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'knowledge_articles', 'linked_document_id')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN linked_document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'knowledge_articles', 'google_drive_url')) {
+          db.exec(`ALTER TABLE knowledge_articles ADD COLUMN google_drive_url TEXT NOT NULL DEFAULT ''`);
+        }
+      }
+
+      // 10C: Integrated project/event budgets & sponsorship/grant support pipeline
+      if (hasTable('budget_entries')) {
+        if (!hasColumn(db, 'budget_entries', 'project_id')) {
+          db.exec(`ALTER TABLE budget_entries ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'budget_entries', 'event_id')) {
+          db.exec(`ALTER TABLE budget_entries ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'budget_entries', 'funding_opportunity_id')) {
+          db.exec(`ALTER TABLE budget_entries ADD COLUMN funding_opportunity_id INTEGER REFERENCES funding_opportunities(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'budget_entries', 'source_name')) {
+          db.exec(`ALTER TABLE budget_entries ADD COLUMN source_name TEXT NOT NULL DEFAULT ''`);
+        }
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_budget_project ON budget_entries(project_id);
+          CREATE INDEX IF NOT EXISTS idx_budget_event ON budget_entries(event_id);
+        `);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sponsorship_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          sponsor_name TEXT NOT NULL,
+          support_type TEXT NOT NULL DEFAULT 'sponsorship'
+            CHECK (support_type IN ('grant', 'sponsorship', 'in_kind', 'institutional_support')),
+          stage TEXT NOT NULL DEFAULT 'prospect'
+            CHECK (stage IN ('prospect', 'proposal_sent', 'negotiation', 'confirmed', 'received', 'declined')),
+          estimated_amount REAL NOT NULL DEFAULT 0,
+          confirmed_amount REAL NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'TRY',
+          project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+          event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          deadline TEXT NOT NULL DEFAULT '',
+          contact_name TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_sponsorship_stage ON sponsorship_records(stage, deadline);
+      `);
+
+      // 10D: Sustainable Volunteer Capacity & Training on user_profiles
+      if (hasTable('user_profiles')) {
+        if (!hasColumn(db, 'user_profiles', 'weekly_hours_capacity')) {
+          db.exec(`ALTER TABLE user_profiles ADD COLUMN weekly_hours_capacity INTEGER NOT NULL DEFAULT 0`);
+        }
+        if (!hasColumn(db, 'user_profiles', 'availability_status')) {
+          db.exec(`ALTER TABLE user_profiles ADD COLUMN availability_status TEXT NOT NULL DEFAULT 'available'`);
+        }
+        if (!hasColumn(db, 'user_profiles', 'volunteer_preferences_json')) {
+          db.exec(`ALTER TABLE user_profiles ADD COLUMN volunteer_preferences_json TEXT`);
+        }
+        if (!hasColumn(db, 'user_profiles', 'training_records_json')) {
+          db.exec(`ALTER TABLE user_profiles ADD COLUMN training_records_json TEXT`);
+        }
+      }
+
+      // 10E: Event & Project Impact Reports (real recorded data only, zero fabricated estimates)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS impact_reports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_type TEXT NOT NULL CHECK (entity_type IN ('event', 'project')),
+          entity_id INTEGER NOT NULL,
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          attendee_count INTEGER,
+          accessibility_practices_json TEXT,
+          accessibility_notes TEXT NOT NULL DEFAULT '',
+          artist_feedback TEXT NOT NULL DEFAULT '',
+          participant_feedback TEXT NOT NULL DEFAULT '',
+          social_reach INTEGER,
+          social_engagement INTEGER,
+          planned_outputs_json TEXT,
+          actual_outputs_json TEXT,
+          evaluation_summary TEXT NOT NULL DEFAULT '',
+          recorded_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(entity_type, entity_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_impact_unit_entity ON impact_reports(unit_id, entity_type);
+      `);
+
+      // 10F: Unified Artistic Production Chain links on production_lifecycle_items
+      if (hasTable('production_lifecycle_items')) {
+        if (!hasColumn(db, 'production_lifecycle_items', 'open_call_id')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN open_call_id INTEGER REFERENCES artistic_open_calls(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'production_lifecycle_items', 'repertoire_id')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN repertoire_id INTEGER REFERENCES artistic_repertoire(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'production_lifecycle_items', 'ensemble_production_id')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN ensemble_production_id INTEGER REFERENCES ensemble_productions(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'production_lifecycle_items', 'project_id')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'production_lifecycle_items', 'event_id')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN event_id INTEGER REFERENCES events(id) ON DELETE SET NULL`);
+        }
+        if (!hasColumn(db, 'production_lifecycle_items', 'archive_summary')) {
+          db.exec(`ALTER TABLE production_lifecycle_items ADD COLUMN archive_summary TEXT NOT NULL DEFAULT ''`);
+        }
+      }
+    },
+  },
+  {
+    version: '014_v400_institutional_venture_os',
+    description:
+      'CMP OS v4.0.0: Multi-entity architecture (CMP, Parantez Derneği, Ventures + Business Model Canvas, Scoped Legal Counsel), Founder Quick Capture & SG Command Desk, real workload hours, progressive Comms production fields, Event Technical Rider, and Delegated Mailboxes',
+    up: (db) => {
+      const hasTable = (table: string) =>
+        Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS entities (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          entity_type TEXT NOT NULL DEFAULT 'platform'
+            CHECK (entity_type IN ('platform', 'association', 'venture')),
+          legal_status TEXT NOT NULL DEFAULT 'active'
+            CHECK (legal_status IN ('active', 'pre_incorporation', 'incorporating', 'incorporated')),
+          description TEXT,
+          vision TEXT,
+          problem_statement TEXT,
+          solution_statement TEXT,
+          stage TEXT NOT NULL DEFAULT 'active',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          metadata_json TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT OR IGNORE INTO entities (slug, name, entity_type, legal_status, description, vision, stage, is_active)
+        VALUES
+          ('cmp', 'Çağdaş Müzik Platformu (CMP)', 'platform', 'active',
+           'Çağdaş müzik üretimi, sanat yönetimi, gençlik katılımı ve kurumsal operasyon platformu.',
+           'Türkiye ve uluslararası çağdaş müzik ekosisteminde erişilebilir, sürdürülebilir ve yenilikçi bir kurumsal platform.',
+           'active', 1),
+          ('parantez', 'Parantez Derneği', 'association', 'pre_incorporation',
+           'Gençlik odaklı kültür, sanat ve sivil toplum çalışmalarını yürütmek üzere kuruluş aşamasındaki bağımsız dernek.',
+           'Bağımsız tüzel kişilik ile gençlerin kültür-sanat ve sivil toplum projelerini güçlendirmek.',
+           'kurulus_hazirligi', 1),
+          ('sanatsahnede', 'SanatSahnede', 'venture', 'pre_incorporation',
+           'Sanatçılar, mekanlar ve etkinlik organizatörleri için dijital ekosistem ve etkileşim platformu.',
+           'Sanat üreticileri ile sahne ve izleyici arasındaki erişim engellerini azaltan sürdürülebilir dijital altyapı.',
+           'dogrulama', 1),
+          ('oyunekipman', 'OyuneKipman.com', 'venture', 'pre_incorporation',
+           'Oyuncu ekipmanları, inceleme ve topluluk odaklı B2C/C2C ticari girişim ve espor ekosistemi.',
+           'Güvenilir ekipman keşfi, topluluk rehberliği ve ticaret deneyimi sunan dijital platform.',
+           'dogrulama', 1);
+
+        CREATE TABLE IF NOT EXISTS entity_memberships (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          role_key TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          organ_key TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'resigned')),
+          joined_at TEXT NOT NULL DEFAULT '',
+          ended_at TEXT NOT NULL DEFAULT '',
+          permissions_json TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(entity_id, user_id, role_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_em_user_status ON entity_memberships(user_id, status);
+        CREATE INDEX IF NOT EXISTS idx_em_entity_role ON entity_memberships(entity_id, role_key);
+
+        CREATE TABLE IF NOT EXISTS inter_entity_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source_entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          target_entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          record_type TEXT NOT NULL DEFAULT 'founding_support'
+            CHECK (record_type IN ('founding_support', 'donation', 'in_kind', 'service_agreement', 'joint_project', 'resource_sharing')),
+          title TEXT NOT NULL,
+          description TEXT,
+          amount REAL NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'TRY',
+          record_date TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'approved', 'completed', 'cancelled')),
+          reference_no TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS parantez_founding_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          category TEXT NOT NULL DEFAULT 'document'
+            CHECK (category IN ('document', 'legal_review', 'official_filing', 'founder_prep', 'governance')),
+          title TEXT NOT NULL,
+          description TEXT,
+          status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'in_progress', 'review', 'completed', 'blocked')),
+          owner_name TEXT NOT NULL DEFAULT '',
+          due_date TEXT NOT NULL DEFAULT '',
+          document_url TEXT NOT NULL DEFAULT '',
+          legal_note TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 10,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS parantez_members (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          full_name TEXT NOT NULL,
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          member_type TEXT NOT NULL DEFAULT 'candidate'
+            CHECK (member_type IN ('candidate', 'founding', 'active', 'resigned')),
+          organ_role TEXT NOT NULL DEFAULT '',
+          application_date TEXT NOT NULL DEFAULT '',
+          decision_date TEXT NOT NULL DEFAULT '',
+          decision_no TEXT NOT NULL DEFAULT '',
+          notes TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS parantez_organs_meetings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          organ_type TEXT NOT NULL DEFAULT 'yonetim_kurulu'
+            CHECK (organ_type IN ('genel_kurul', 'yonetim_kurulu', 'denetim_kurulu', 'komisyon')),
+          title TEXT NOT NULL,
+          meeting_date TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'completed', 'cancelled')),
+          agenda_text TEXT,
+          minutes_text TEXT,
+          decisions_json TEXT,
+          attendees_json TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS parantez_bylaw_versions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          version_label TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'legal_review', 'approved', 'filed')),
+          summary TEXT,
+          content_text TEXT,
+          legal_review_notes TEXT,
+          document_url TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS parantez_finances (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entry_type TEXT NOT NULL DEFAULT 'income'
+            CHECK (entry_type IN ('income', 'expense', 'dues', 'donation', 'in_kind', 'founding_support')),
+          category TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          amount REAL NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'TRY',
+          entry_date TEXT NOT NULL DEFAULT '',
+          counterparty TEXT NOT NULL DEFAULT '',
+          inter_entity_record_id INTEGER REFERENCES inter_entity_records(id) ON DELETE SET NULL,
+          receipt_ref TEXT NOT NULL DEFAULT '',
+          notes TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS venture_canvas_blocks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          block_key TEXT NOT NULL CHECK (block_key IN (
+            'key_partners', 'key_activities', 'key_resources', 'value_propositions',
+            'customer_relationships', 'channels', 'customer_segments', 'cost_structure', 'revenue_streams'
+          )),
+          cards_json TEXT,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(entity_id, block_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS venture_milestones (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          milestone_type TEXT NOT NULL DEFAULT 'roadmap'
+            CHECK (milestone_type IN ('roadmap', 'partnership', 'meeting', 'risk', 'decision')),
+          status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'in_progress', 'completed', 'blocked')),
+          owner_name TEXT NOT NULL DEFAULT '',
+          target_date TEXT NOT NULL DEFAULT '',
+          details TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS venture_investors (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          investor_type TEXT NOT NULL DEFAULT 'angel'
+            CHECK (investor_type IN ('angel', 'vc', 'grant', 'corporate', 'strategic')),
+          stage TEXT NOT NULL DEFAULT 'research'
+            CHECK (stage IN ('research', 'contacted', 'meeting', 'due_diligence', 'committed', 'passed')),
+          contact_info TEXT NOT NULL DEFAULT '',
+          deck_url TEXT NOT NULL DEFAULT '',
+          ticket_estimate TEXT NOT NULL DEFAULT '',
+          notes TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS venture_finances (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+          entry_type TEXT NOT NULL DEFAULT 'expense'
+            CHECK (entry_type IN ('revenue', 'expense', 'grant', 'investment', 'inter_entity')),
+          category TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          amount REAL NOT NULL DEFAULT 0,
+          currency TEXT NOT NULL DEFAULT 'TRY',
+          entry_date TEXT NOT NULL DEFAULT '',
+          notes TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS legal_cases (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          legal_scope TEXT NOT NULL CHECK (legal_scope IN ('parantez_legal', 'cmp_legal')),
+          entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL,
+          category TEXT NOT NULL DEFAULT 'general'
+            CHECK (category IN ('founding', 'bylaws', 'contract', 'partnership', 'artist_agreement', 'event_permit', 'ip_rights', 'compliance', 'general')),
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'in_review', 'awaiting_info', 'approved', 'closed')),
+          priority TEXT NOT NULL DEFAULT 'normal'
+            CHECK (priority IN ('low', 'normal', 'high', 'critical')),
+          counsel_notes TEXT,
+          client_notes TEXT,
+          document_url TEXT NOT NULL DEFAULT '',
+          due_date TEXT NOT NULL DEFAULT '',
+          assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_legal_scope_status ON legal_cases(legal_scope, status);
+
+        CREATE TABLE IF NOT EXISTS executive_directives (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          raw_text TEXT,
+          detected_kind TEXT NOT NULL DEFAULT 'directive'
+            CHECK (detected_kind IN ('directive', 'task', 'note', 'idea', 'reminder', 'event', 'meeting', 'decision_proposal')),
+          title TEXT NOT NULL,
+          entity_slug TEXT NOT NULL DEFAULT 'cmp',
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          related_person_name TEXT NOT NULL DEFAULT '',
+          expected_output TEXT,
+          priority TEXT NOT NULL DEFAULT 'normal'
+            CHECK (priority IN ('low', 'normal', 'high', 'critical')),
+          status TEXT NOT NULL DEFAULT 'new'
+            CHECK (status IN ('new', 'triaged', 'in_progress', 'delegated', 'escalated_to_founder', 'resolved')),
+          sg_notes TEXT,
+          founder_escalation_note TEXT,
+          linked_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+          follow_up_date TEXT NOT NULL DEFAULT '',
+          ai_source TEXT NOT NULL DEFAULT 'deterministic',
+          ai_confidence REAL NOT NULL DEFAULT 0,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_exec_dir_status ON executive_directives(status, priority);
+
+        CREATE TABLE IF NOT EXISTS quick_capture_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          item_kind TEXT NOT NULL DEFAULT 'note'
+            CHECK (item_kind IN ('note', 'idea', 'reminder', 'decision_proposal')),
+          title TEXT NOT NULL,
+          body_text TEXT,
+          entity_slug TEXT NOT NULL DEFAULT 'cmp',
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          due_date TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'archived')),
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS mailbox_accounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          mailbox_email TEXT NOT NULL UNIQUE,
+          display_name TEXT NOT NULL DEFAULT '',
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          imap_host TEXT NOT NULL DEFAULT '',
+          imap_port INTEGER NOT NULL DEFAULT 993,
+          smtp_host TEXT NOT NULL DEFAULT '',
+          smtp_port INTEGER NOT NULL DEFAULT 465,
+          username TEXT NOT NULL DEFAULT '',
+          password_encrypted TEXT,
+          connection_status TEXT NOT NULL DEFAULT 'unconfigured'
+            CHECK (connection_status IN ('unconfigured', 'configured', 'verified', 'error')),
+          last_tested_at TEXT NOT NULL DEFAULT '',
+          last_test_error TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS mailbox_delegations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          mailbox_email TEXT NOT NULL,
+          delegate_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          can_read INTEGER NOT NULL DEFAULT 1,
+          can_draft INTEGER NOT NULL DEFAULT 1,
+          can_send INTEGER NOT NULL DEFAULT 0,
+          granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(mailbox_email, delegate_user_id)
+        );
+      `);
+
+      if (hasTable('tasks') && !hasColumn(db, 'tasks', 'estimated_hours')) {
+        db.exec(`ALTER TABLE tasks ADD COLUMN estimated_hours REAL NOT NULL DEFAULT 2`);
+      }
+
+      if (hasTable('comm_content_items')) {
+        const commCols: [string, string][] = [
+          ['target_audience', "TEXT NOT NULL DEFAULT ''"],
+          ['content_format', "TEXT NOT NULL DEFAULT ''"],
+          ['crew_json', 'TEXT'],
+          ['shoot_date', "TEXT NOT NULL DEFAULT ''"],
+          ['shoot_time', "TEXT NOT NULL DEFAULT ''"],
+          ['shoot_location', "TEXT NOT NULL DEFAULT ''"],
+          ['equipment_json', 'TEXT'],
+          ['script_text', 'TEXT'],
+          ['drive_folder_url', "TEXT NOT NULL DEFAULT ''"],
+          ['versions_json', 'TEXT'],
+          ['publish_url', "TEXT NOT NULL DEFAULT ''"],
+          ['metrics_json', 'TEXT'],
+        ];
+        for (const [col, def] of commCols) {
+          if (!hasColumn(db, 'comm_content_items', col)) {
+            db.exec(`ALTER TABLE comm_content_items ADD COLUMN ${col} ${def}`);
+          }
+        }
+      }
+
+      if (hasTable('events')) {
+        if (!hasColumn(db, 'events', 'technical_rider_json')) {
+          db.exec(`ALTER TABLE events ADD COLUMN technical_rider_json TEXT`);
+        }
+        if (!hasColumn(db, 'events', 'rider_share_token')) {
+          db.exec(`ALTER TABLE events ADD COLUMN rider_share_token TEXT NOT NULL DEFAULT ''`);
+        }
+      }
     },
   },
 ];

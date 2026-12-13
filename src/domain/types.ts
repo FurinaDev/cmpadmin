@@ -108,7 +108,7 @@ export const GLOBAL_ROLE_LABELS: Record<GlobalRole, string> = {
   secretary_general: 'Genel Sekreter',
   member: 'Kurumsal Üye',
   ensemble_only: 'Ensemble Consensus Üyesi',
-  advisory_board: 'Danışma / Sanat Kurulu',
+  advisory_board: 'Bağımsız Danışma Kurulu',
   external_collaborator: 'Proje İşbirlikçisi',
 };
 
@@ -196,6 +196,10 @@ export interface UserSummary {
   unitIds?: number[];
   coordinatorUnitIds?: number[];
   responsibleUnitIds?: number[];
+  isExecutiveBoardMember?: boolean;
+  isAppointedBoardMember?: boolean;
+  isBoardChair?: boolean;
+  boardSeatTitle?: string;
   skills: string[];
   createdAt: string;
 }
@@ -253,7 +257,13 @@ export interface TaskRecord {
   unitId: number | null;
   unitName?: string | null;
   unitSlug?: string | null;
+  projectId?: number | null;
+  projectCode?: string | null;
+  projectTitle?: string | null;
   projectName: string;
+  meetingId?: number | null;
+  meetingTitle?: string | null;
+  meetingScheduledAt?: string | null;
   eventName: string;
   creatorId: number;
   creatorName?: string;
@@ -273,10 +283,39 @@ export interface TaskRecord {
   updatedAt: string;
 }
 
+export type ExecutiveBoardChairpersonSource = 'secretary_general_default' | 'assigned';
+
+export interface ExecutiveBoardMemberSnapshot {
+  userId: number;
+  seatTitle: string;
+  membershipType: 'appointed' | 'ex_officio';
+}
+
+export interface ExecutiveBoardRosterMember {
+  userId: number;
+  fullName: string;
+  email?: string;
+  title: string;
+  globalRole: GlobalRole;
+  boardRole: string;
+  seatTitle: string;
+  membershipSources: ('general_artistic_director' | 'secretary_general' | 'unit_coordinator' | 'appointed')[];
+  isAppointedMember: boolean;
+  isNaturalMember: boolean;
+  isChair: boolean;
+  coordinatedUnits: { unitId: number; unitName: string; unitSlug: string }[];
+  // Backwards-compatible fields for primary/first unit
+  unitId: number | null;
+  unitName: string | null;
+  unitSlug: string | null;
+}
+
 export interface GovernanceSnapshot {
   activeCoordinators: { unitId: number; userId: number }[];
   activeResponsibles: { unitId: number; userId: number; delegatedPermissions: DelegatedPermissionKey[] }[];
   memberships: { unitId: number; userId: number }[];
+  executiveBoardMembers?: ExecutiveBoardMemberSnapshot[];
+  boardChairpersonUserId?: number | null;
 }
 
 // ============================================================================
@@ -534,6 +573,15 @@ export interface CommContentItem {
   copyText: string;
   ownerId: number | null;
   ownerName: string | null;
+  projectId?: number | null;
+  projectTitle?: string | null;
+  eventId?: number | null;
+  eventTitle?: string | null;
+  requestId?: number | null;
+  approvalStatus?: 'not_required' | 'pending' | 'approved' | 'rejected';
+  approverId?: number | null;
+  approverName?: string | null;
+  approvedAt?: string | null;
   createdAt: string;
 }
 
@@ -553,8 +601,42 @@ export interface HrApplicationRecord {
   notes: string;
   assignedTo?: number | null;
   assignedName?: string | null;
+  onboardedUserId?: number | null;
+  onboardedAt?: string | null;
   decisionNotes?: string;
   createdAt: string;
+}
+
+export type CrossUnitRequestStatus = 'open' | 'in_progress' | 'completed' | 'declined';
+export type CrossUnitRequestType = 'general' | 'comms_content' | 'hr_volunteer' | 'event_info' | 'logistics';
+
+export interface CrossUnitRequestRecord {
+  id: number;
+  code: string;
+  requesterUnitId: number | null;
+  requesterUnitName: string | null;
+  targetUnitId: number;
+  targetUnitName: string;
+  targetUnitSlug: string;
+  projectId: number | null;
+  projectTitle: string | null;
+  eventId: number | null;
+  eventTitle: string | null;
+  title: string;
+  description: string;
+  requestType: CrossUnitRequestType;
+  status: CrossUnitRequestStatus;
+  priority: TaskPriority;
+  requesterId: number;
+  requesterName: string;
+  assigneeId: number | null;
+  assigneeName: string | null;
+  dueDate: string | null;
+  responseNote: string;
+  linkedTaskId: number | null;
+  linkedContentId: number | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ArtisticRepertoireItem {
@@ -669,3 +751,68 @@ export const AI_PERSONA_LABELS: Record<AiPersonaKey, { label: string; descriptio
     description: 'Yalnızca erişim yetkinizin bulunduğu kurumsal kayıtlara dayanarak özet yanıt verir.',
   },
 };
+
+export type JourneyCategory =
+  | 'founding'
+  | 'event_concert'
+  | 'project'
+  | 'artistic_production'
+  | 'new_unit'
+  | 'meeting_decision'
+  | 'collaboration'
+  | 'milestone';
+
+export type JourneyVisibility =
+  | 'public_all'
+  | 'internal_all'
+  | 'board_and_coordinators'
+  | 'executives_only';
+
+export type JourneyDatePrecision = 'day' | 'month' | 'year';
+
+export interface JourneyEventRecord {
+  id: number;
+  eventDate: string;
+  datePrecision: JourneyDatePrecision;
+  title: string;
+  category: JourneyCategory;
+  shortSummary: string;
+  detailedDescription: string;
+  relatedProjectId: number | null;
+  relatedProjectTitle?: string | null;
+  relatedEventId: number | null;
+  relatedEventTitle?: string | null;
+  relatedUnitId: number | null;
+  relatedUnitName?: string | null;
+  documentUrl: string;
+  documentLabel: string;
+  visibility: JourneyVisibility;
+  isFuturePlan: boolean;
+  isArchived: boolean;
+  createdBy?: number | null;
+  createdByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RoadmapStatus = 'planned' | 'in_progress' | 'completed' | 'deferred' | 'blocked';
+
+export interface RoadmapItemRecord {
+  id: number;
+  phaseCode: string;
+  phaseOrder: number;
+  milestoneLabel: string;
+  title: string;
+  shortDescription: string;
+  technicalDetails?: string | null;
+  plannedDate: string | null;
+  completedDate: string | null;
+  status: RoadmapStatus;
+  ownerLabel: string;
+  progressNote: string;
+  progressPct: number | null;
+  isArchived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+

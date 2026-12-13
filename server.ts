@@ -30,6 +30,14 @@ async function startServer() {
   });
 
   app.use('/api', createApiRouter());
+  app.get('/auth/google', (req, res) => {
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    res.redirect(`/api/auth/google${qs}`);
+  });
+  app.get('/auth/google/callback', (req, res) => {
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    res.redirect(`/api/auth/google/callback${qs}`);
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

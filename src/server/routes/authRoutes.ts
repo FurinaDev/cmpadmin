@@ -1,6 +1,6 @@
 import type { Router } from 'express';
 import type { AccountStatus, DashboardPersona, GlobalRole } from '../../domain/types.ts';
-import { canManageInvitations } from '../../domain/governance.ts';
+import { canManageInvitations, isExecutiveBoardMember, resolveBoardChairpersonUserId } from '../../domain/governance.ts';
 import {
   canManageArtistPortal,
   canManageOrgDiagrams,
@@ -31,6 +31,14 @@ import {
   type AuthedRequest,
 } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
+import {
+  consumeAndVerifyOAuthState,
+  exchangeGoogleAuthCode,
+  fetchGoogleUserInfo,
+  getGoogleLoginOAuthConfig,
+  issueOAuthState,
+  renderOAuthCallbackHtml,
+} from '../integrations/googleOAuth.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -81,7 +89,7 @@ export function createAuthRouter(): Router {
       initialized: userCount > 0,
       authenticated: Boolean(activeUser),
       appName: 'ÇMP Core',
-      version: '2.7.0',
+      version: '4.0.0',
       organization: 'Çağdaş Müzik Platformu',
       timezone: 'Europe/Istanbul',
       googleOAuthConfigured,
@@ -332,23 +340,151 @@ export function createAuthRouter(): Router {
     return res.json({ ok: true, message: 'Parolanız güvenli biçimde güncellendi.' });
   });
 
-  // Honest Google OAuth endpoint (never faked)
-  router.get('/auth/google', (_req, res) => {
-    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.GOOGLE_CALLBACK_URL) {
+  // Stage 6A — Honest Google Sign-In OAuth (strictly separated from Google Workspace Connect)
+  router.get('/auth/google', (req, res) => {
+    const cfg = getGoogleLoginOAuthConfig();
+    if (!cfg.configured) {
       return res.status(501).json({
-        error: 'Google ile Giriş henüz sunucu ortamında yapılandırılmamış (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET eksik).',
+        configured: false,
+        error:
+          'Google ile Giriş henüz sunucu ortamında yapılandırılmamış (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET ve GOOGLE_CALLBACK_URL/APP_URL gereklidir).',
       });
     }
+    const mode = String(req.query.mode || '') === 'popup' ? 'popup' : 'redirect';
+    const state = issueOAuthState(req, res, { purpose: 'login', mode });
     const params = new URLSearchParams({
-      client_id: process.env.GOOGLE_CLIENT_ID,
-      redirect_uri: process.env.GOOGLE_CALLBACK_URL,
+      client_id: cfg.clientId,
+      redirect_uri: cfg.redirectUri,
       response_type: 'code',
       scope: 'openid email profile',
       access_type: 'online',
       prompt: 'select_account',
+      state,
     });
-    return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    if (String(req.query.format || '') === 'json') {
+      return res.json({ url: authUrl });
+    }
+    return res.redirect(authUrl);
   });
+
+  const handleGoogleLoginCallback = async (req: any, res: any) => {
+    const cfg = getGoogleLoginOAuthConfig();
+    if (!cfg.configured) {
+      return res.status(501).json({ error: 'Google ile Giriş sunucuda yapılandırılmamış.' });
+    }
+
+    if (req.query.error) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message: 'Google girişi kullanıcı tarafından iptal edildi veya reddedildi.',
+          redirectPath: '/?oauthError=cancelled',
+        }),
+      );
+    }
+
+    const stateCheck = consumeAndVerifyOAuthState(req, res, 'login');
+    if (!stateCheck.ok) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message: stateCheck.error,
+          redirectPath: '/?oauthError=invalid_state',
+        }),
+      );
+    }
+
+    const code = String(req.query.code || '').trim();
+    if (!code) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message: 'Google doğrulama kodu eksik.',
+          redirectPath: '/?oauthError=missing_code',
+        }),
+      );
+    }
+
+    const tokenRes = await exchangeGoogleAuthCode({
+      code,
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret,
+      redirectUri: cfg.redirectUri,
+    });
+    if (!tokenRes.ok || !tokenRes.accessToken) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message: tokenRes.error || 'Google oturumu doğrulanamadı.',
+          redirectPath: '/?oauthError=token_exchange',
+        }),
+      );
+    }
+
+    const info = await fetchGoogleUserInfo(tokenRes.accessToken);
+    if (!info.ok || !info.email || !info.emailVerified) {
+      return res.status(401).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message: 'Doğrulanmış bir Google e-posta adresi alınamadı.',
+          redirectPath: '/?oauthError=unverified_email',
+        }),
+      );
+    }
+
+    const userRow = await dbClient.get<{
+      id: number;
+      email: string;
+      fullName: string;
+      isActive: number;
+      accountStatus?: string;
+    }>(
+      'SELECT id, email, full_name AS fullName, is_active AS isActive, account_status AS accountStatus FROM users WHERE email = ?',
+      [info.email],
+    );
+
+    if (!userRow || !userRow.isActive || (userRow.accountStatus && userRow.accountStatus !== 'active')) {
+      return res.status(403).send(
+        renderOAuthCallbackHtml({
+          eventType: 'OAUTH_AUTH_ERROR',
+          ok: false,
+          message:
+            'Bu e-posta adresine tanımlı aktif bir ÇMP hesabı bulunmamaktadır. Kurum yalnızca davet ile üye kabul etmektedir.',
+          redirectPath: '/?oauthError=account_not_found',
+        }),
+      );
+    }
+
+    const userId = Number(userRow.id);
+    const rawToken = generateOpaqueToken(32);
+    await dbClient.run('INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)', [
+      userId,
+      hashToken(rawToken),
+      utcOffsetSql(DAY_MS),
+    ]);
+    await writeAuditLogAsync({ id: userId, fullName: userRow.fullName }, 'auth_login_google', 'user', userId, {
+      provider: 'google',
+    });
+    setSessionCookie(req, res, rawToken, false);
+
+    return res.status(200).send(
+      renderOAuthCallbackHtml({
+        eventType: 'OAUTH_AUTH_SUCCESS',
+        ok: true,
+        message: 'Google ile giriş başarılı. ÇMP Core açılıyor...',
+        redirectPath: '/dashboard',
+      }),
+    );
+  };
+
+  router.get('/auth/google/callback', handleGoogleLoginCallback);
+  router.get('/auth/google/callback/', handleGoogleLoginCallback);
 
   router.get('/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
@@ -365,9 +501,10 @@ export function createAuthRouter(): Router {
 
     const memberUnits = Array.from(getUserUnitIds(user.id, snapshot));
 
-    const [unreadRow, userRow] = await Promise.all([
+    const [unreadRow, userRow, sgRow] = await Promise.all([
       dbClient.get<{ c: number }>('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', [user.id]),
       dbClient.get<{ skillsJson: string; phone: string }>('SELECT skills_json AS skillsJson, phone FROM users WHERE id = ?', [user.id]),
+      dbClient.get<{ id: number }>("SELECT id FROM users WHERE global_role = 'secretary_general' AND is_active = 1 ORDER BY id ASC LIMIT 1"),
     ]);
 
     const dashboardPersona = computeDashboardPersona(
@@ -375,6 +512,11 @@ export function createAuthRouter(): Router {
       coordinatorUnits.length > 0,
       responsibleOffices.length > 0,
     );
+
+    const appointedBoardEntry = snapshot.executiveBoardMembers?.find((m) => m.userId === user.id) || null;
+    const isBoardMember = isExecutiveBoardMember(user, snapshot);
+    const chairResolution = resolveBoardChairpersonUserId(snapshot, sgRow ? Number(sgRow.id) : null);
+    const isBoardChair = isBoardMember && chairResolution.userId === user.id;
 
     res.json({
       user: {
@@ -384,6 +526,11 @@ export function createAuthRouter(): Router {
       },
       dashboardPersona,
       isExecutive: isExecutive(user),
+      isExecutiveBoardMember: isBoardMember,
+      isBoardChair,
+      appointedBoardMember: appointedBoardEntry
+        ? { seatTitle: appointedBoardEntry.seatTitle, membershipType: appointedBoardEntry.membershipType }
+        : null,
       canManageUsers: canManageUsers(authz),
       canManageOrgDiagrams: canManageOrgDiagrams(authz),
       isExternalArtist: isExternalArtistOnly(authz),

@@ -21,8 +21,18 @@ import {
   getUserGoogleConnection,
   listGoogleDriveFiles,
   logGoogleSync,
+  pullGoogleCalendarEvents,
+  saveGoogleConnectionTokens,
   type GoogleWorkspacePreferences,
 } from '../integrations/googleWorkspace.ts';
+import {
+  consumeAndVerifyOAuthState,
+  exchangeGoogleAuthCode,
+  fetchGoogleUserInfo,
+  getGoogleWorkspaceOAuthConfig,
+  issueOAuthState,
+  renderOAuthCallbackHtml,
+} from '../integrations/googleOAuth.ts';
 
 function isSafeHttpsUrl(raw: string): boolean {
   if (!raw) return false;
@@ -113,8 +123,163 @@ async function checkDriveEntityAccess(
 
 export function createGoogleWorkspaceRouter(): Router {
   const router = createAsyncRouter();
+
+  // Stage 6A — Google Workspace OAuth Callback (separate from Login; verified via browser-bound CSRF nonce + server state)
+  const handleWorkspaceCallback = async (req: any, res: any) => {
+    const cfg = getGoogleWorkspaceOAuthConfig();
+    if (!cfg.configured) {
+      return res.status(501).json({
+        error: 'Google Workspace OAuth sunucuda yapılandırılmamış (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET eksik).',
+      });
+    }
+    if (req.query.error) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'GOOGLE_WORKSPACE_ERROR',
+          ok: false,
+          message: 'Google Workspace bağlantı izni iptal edildi.',
+          redirectPath: '/settings',
+        }),
+      );
+    }
+
+    const stateCheck = consumeAndVerifyOAuthState(req, res, 'workspace');
+    if (!stateCheck.ok || !stateCheck.entry.userId) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'GOOGLE_WORKSPACE_ERROR',
+          ok: false,
+          message: stateCheck.ok ? 'Bağlantı kullanıcı kimliği eksik.' : stateCheck.error,
+          redirectPath: '/settings',
+        }),
+      );
+    }
+
+    const code = String(req.query.code || '').trim();
+    if (!code) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'GOOGLE_WORKSPACE_ERROR',
+          ok: false,
+          message: 'Google yetkilendirme kodu eksik.',
+          redirectPath: '/settings',
+        }),
+      );
+    }
+
+    const tokenRes = await exchangeGoogleAuthCode({
+      code,
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret,
+      redirectUri: cfg.redirectUri,
+    });
+    if (!tokenRes.ok || !tokenRes.accessToken) {
+      return res.status(400).send(
+        renderOAuthCallbackHtml({
+          eventType: 'GOOGLE_WORKSPACE_ERROR',
+          ok: false,
+          message: tokenRes.error || 'Google Workspace erişim belirteci alınamadı.',
+          redirectPath: '/settings',
+        }),
+      );
+    }
+
+    const info = await fetchGoogleUserInfo(tokenRes.accessToken);
+    const scopes = (tokenRes.scope || '').split(/\s+/).filter(Boolean);
+    await saveGoogleConnectionTokens({
+      userId: stateCheck.entry.userId,
+      googleEmail: info.email || '',
+      accessToken: tokenRes.accessToken,
+      refreshToken: tokenRes.refreshToken,
+      expiresInSeconds: tokenRes.expiresIn,
+      scopes,
+    });
+    await logGoogleSync({
+      userId: stateCheck.entry.userId,
+      serviceName: 'calendar',
+      actionType: 'oauth_connected',
+      status: 'success',
+      message: `Google Workspace hesabı (${info.email || 'Google'}) güvenli biçimde bağlandı.`,
+    });
+
+    return res.status(200).send(
+      renderOAuthCallbackHtml({
+        eventType: 'GOOGLE_WORKSPACE_CONNECTED',
+        ok: true,
+        message: 'Google Workspace bağlantısı tamamlandı.',
+        redirectPath: '/settings',
+      }),
+    );
+  };
+
+  router.get('/google-workspace/callback', handleWorkspaceCallback);
+  router.get('/google-workspace/callback/', handleWorkspaceCallback);
+
   router.use('/google-workspace', requireAuth, requireInternalUser);
   router.use('/drive-links', requireAuth);
+
+  // Stage 6A — Initiate Google Workspace Connect OAuth flow with minimal scopes
+  router.get('/google-workspace/oauth/url', async (req: AuthedRequest, res) => {
+    const cfg = getGoogleWorkspaceOAuthConfig();
+    if (!cfg.configured) {
+      return res.status(501).json({
+        error:
+          'Google Workspace OAuth sunucuda yapılandırılmamıştır. GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET ve GOOGLE_WORKSPACE_REDIRECT_URI/APP_URL tanımlanmalıdır.',
+        configured: false,
+      });
+    }
+    const state = issueOAuthState(req, res, {
+      purpose: 'workspace',
+      userId: req.user!.id,
+      mode: 'popup',
+    });
+    // Minimal scopes strictly required for Calendar events, Drive file linking, and Docs minutes (no broad Gmail/Drive full access)
+    const scopes = [
+      'openid',
+      'email',
+      'https://www.googleapis.com/auth/calendar.events',
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/documents',
+    ];
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: cfg.redirectUri,
+      response_type: 'code',
+      scope: scopes.join(' '),
+      access_type: 'offline',
+      prompt: 'consent select_account',
+      include_granted_scopes: 'true',
+      state,
+    });
+    return res.json({
+      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+      redirectUri: cfg.redirectUri,
+      scopes,
+    });
+  });
+
+  router.get('/google-workspace/sync-logs', async (req: AuthedRequest, res) => {
+    const logs = await dbClient.query<any>(
+      `SELECT l.id, l.service_name AS serviceName, l.action_type AS actionType,
+              l.entity_type AS entityType, l.entity_id AS entityId,
+              l.external_id AS externalId, l.status, l.message, l.created_at AS createdAt,
+              u.full_name AS actorName
+       FROM google_sync_logs l
+       LEFT JOIN users u ON u.id = l.user_id
+       WHERE ? = 1 OR l.user_id = ?
+       ORDER BY l.id DESC LIMIT 50`,
+      [isExecutive(req.authz!.actor) ? 1 : 0, req.user!.id],
+    );
+    const conflicts = await dbClient.query<any>(
+      `SELECT id, title, start_at AS startAt, sync_status AS syncStatus,
+              sync_conflict_note AS syncConflictNote, sync_retry_count AS syncRetryCount,
+              last_synced_at AS lastSyncedAt
+       FROM calendar_events
+       WHERE sync_status IN ('conflict', 'failed', 'deleted_remote')
+       ORDER BY id DESC LIMIT 20`,
+    );
+    return res.json({ logs, conflicts });
+  });
 
   router.get('/google-workspace/status', async (req: AuthedRequest, res) => {
     const env = getGoogleWorkspaceEnvStatus();
@@ -229,13 +394,30 @@ export function createGoogleWorkspaceRouter(): Router {
     return res.json({ ok: true });
   });
 
-  // Idempotent single or bulk calendar sync (updates existing google_event_id instead of creating duplicates)
+  // Stage 6B — Idempotent Bidirectional Calendar Sync (push, pull, or bidirectional; updates by google_event_id with conflict detection & retry counts)
   router.post('/google-workspace/calendar/sync', async (req: AuthedRequest, res) => {
-    const { calendarEventId, createMeet = false } = req.body || {};
+    const { calendarEventId, createMeet = false, direction = 'push' } = req.body || {};
+
+    if (!calendarEventId && (direction === 'pull' || direction === 'bidirectional')) {
+      const pullRes = await pullGoogleCalendarEvents(req.user!.id);
+      if (!pullRes.ok && direction === 'pull') {
+        return res.status(pullRes.unconfigured ? 400 : 502).json({
+          ok: false,
+          unconfigured: Boolean(pullRes.unconfigured),
+          error: pullRes.error,
+        });
+      }
+      if (direction === 'pull') {
+        return res.json({ ...pullRes, ok: true, direction: 'pull' });
+      }
+      if (!pullRes.ok && pullRes.unconfigured) {
+        return res.status(400).json({ ok: false, unconfigured: true, error: pullRes.error });
+      }
+    }
 
     if (!calendarEventId) {
       const candidateEvents = await dbClient.query<any>(
-        `SELECT * FROM calendar_events WHERE google_event_id = '' OR sync_status != 'synced' ORDER BY start_at ASC LIMIT 15`,
+        `SELECT * FROM calendar_events WHERE (google_event_id = '' OR sync_status IN ('pending', 'failed')) AND sync_status != 'conflict' ORDER BY start_at ASC LIMIT 15`,
       );
       const accessible = candidateEvents.filter((ev) =>
         canAccessCalendarEvent(req.authz!, {
@@ -245,7 +427,12 @@ export function createGoogleWorkspaceRouter(): Router {
         }),
       );
       if (accessible.length === 0) {
-        return res.json({ ok: true, syncedCount: 0, message: 'Eşitlenecek bekleyen takvim kaydı bulunmuyor.' });
+        return res.json({
+          ok: true,
+          direction,
+          syncedCount: 0,
+          message: 'Eşitlenecek bekleyen takvim kaydı bulunmuyor.',
+        });
       }
       let syncedCount = 0;
       for (const ev of accessible) {
@@ -267,6 +454,14 @@ export function createGoogleWorkspaceRouter(): Router {
           existingGoogleEventId: ev.google_event_id || undefined,
         });
         if (!result.ok) {
+          if (!result.unconfigured) {
+            await dbClient.run(
+              `UPDATE calendar_events
+               SET sync_status = 'failed', sync_retry_count = COALESCE(sync_retry_count, 0) + 1
+               WHERE id = ?`,
+              [ev.id],
+            );
+          }
           return res.status(result.unconfigured ? 400 : 502).json({
             ok: false,
             unconfigured: Boolean(result.unconfigured),
@@ -276,13 +471,13 @@ export function createGoogleWorkspaceRouter(): Router {
         await dbClient.run(
           `UPDATE calendar_events
            SET google_event_id = ?, google_meet_url = COALESCE(NULLIF(?, ''), google_meet_url),
-               last_synced_at = ?, sync_status = 'synced'
+               last_synced_at = ?, sync_status = 'synced', sync_retry_count = 0, sync_conflict_note = ''
            WHERE id = ?`,
           [result.googleEventId || '', result.googleMeetUrl || '', utcNowSql(), ev.id],
         );
         syncedCount++;
       }
-      return res.json({ ok: true, syncedCount });
+      return res.json({ ok: true, direction, syncedCount });
     }
 
     const ev = await dbClient.get<any>('SELECT * FROM calendar_events WHERE id = ?', [Number(calendarEventId)]);
@@ -335,6 +530,28 @@ export function createGoogleWorkspaceRouter(): Router {
       googleMeetUrl: result.googleMeetUrl,
       htmlLink: result.htmlLink,
     });
+  });
+
+  // Resolve a Google Calendar sync conflict cleanly
+  router.post('/google-workspace/calendar/resolve-conflict/:id', async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const ev = await dbClient.get<any>('SELECT * FROM calendar_events WHERE id = ?', [id]);
+    if (!ev) return res.status(404).json({ error: 'Takvim kaydı bulunamadı.' });
+    if (ev.unit_id && !isExecutive(req.authz!.actor) && !canAccessUnitWorkspace(req.authz!, Number(ev.unit_id))) {
+      return res.status(403).json({ error: 'Bu takvim kaydının çakışmasını çözme yetkiniz yok.' });
+    }
+    const resolution = String(req.body?.resolution || 'keep_local');
+    if (!['keep_local', 'dismiss'].includes(resolution)) {
+      return res.status(400).json({ error: 'Geçersiz çakışma çözüm seçeneği.' });
+    }
+    await dbClient.run(
+      `UPDATE calendar_events
+       SET sync_status = ?, sync_conflict_note = '', last_synced_at = ?
+       WHERE id = ?`,
+      [resolution === 'keep_local' ? 'pending' : 'synced', utcNowSql(), id],
+    );
+    await writeAuditLogAsync(req.user!, 'google_calendar.conflict_resolved', 'calendar_event', id, { resolution });
+    return res.json({ ok: true, resolution });
   });
 
   // Create Google Meet for a Board or Unit Meeting (or attach a validated manual https://meet.google.com link)

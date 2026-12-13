@@ -9,6 +9,7 @@ import {
   canAccessExecutiveBoard,
   canAccessScoreAsset,
   getEffectiveUnitPermissions,
+  isExecutiveBoardMember,
   type GovernanceActor,
   type ValidationResult,
 } from './governance.ts';
@@ -65,11 +66,15 @@ export function hasUnitPermission(
   return eff.permissions.has(permission);
 }
 
+export function isAdvisoryBoard(actor: GovernanceActor): boolean {
+  return actor.globalRole === 'advisory_board';
+}
+
 export function canAccessUnitWorkspace(ctx: AuthzContext, unitId: number): boolean {
-  if (isExecutive(ctx.actor)) return true;
-  if (ctx.actor.globalRole === 'advisory_board' && unitId === ctx.artisticUnitId) {
-    return true;
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
   }
+  if (isExecutive(ctx.actor)) return true;
   const eff = getEffectiveUnitPermissions(ctx.actor, unitId, ctx.snapshot);
   return eff.isMember || eff.isCoordinator || eff.isResponsible;
 }
@@ -79,6 +84,9 @@ export function canAccessUnitWorkspace(ctx: AuthzContext, unitId: number): boole
  * Restricted to GAD, Secretary General, and active members/officers of İnsan Kaynakları unit.
  */
 export function canAccessHrRecords(ctx: AuthzContext): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
   if (isExecutive(ctx.actor)) return true;
   if (!ctx.hrUnitId) return false;
   const eff = getEffectiveUnitPermissions(ctx.actor, ctx.hrUnitId, ctx.snapshot);
@@ -86,21 +94,26 @@ export function canAccessHrRecords(ctx: AuthzContext): boolean {
 }
 
 /**
- * User lifecycle management (direct user creation, invitations, user deletion/deactivation):
- * Authorized for General Artistic Director, Secretary General,
- * active İnsan Kaynakları Coordinator, and active İnsan Kaynakları Unit Responsible.
+ * System-level administration (API tokens, webhooks, integration secrets, system-wide audit logs, DB health):
+ * Strictly separated from HR operations and Unit Responsible roles.
+ */
+export function canManageSystemAdministration(ctx: AuthzContext): boolean {
+  return isExecutive(ctx.actor);
+}
+
+/**
+ * User lifecycle management (direct user creation, invitations, account status transitions, user deletion):
+ * Strictly separated from HR Unit Responsible and System Administration:
+ * Authorized for General Artistic Director, Secretary General, and active İnsan Kaynakları Coordinator ONLY.
+ * HR Unit Responsible handles HR operational records (`canAccessHrRecords`) and does NOT automatically
+ * inherit account lifecycle, deletion, password reset, or audit-log privileges.
  */
 export function canManageUsers(ctx: AuthzContext): boolean {
   if (isExecutive(ctx.actor)) return true;
   if (!ctx.hrUnitId) return false;
-  const isHrCoord = ctx.snapshot.activeCoordinators.some(
+  return ctx.snapshot.activeCoordinators.some(
     (c) => c.unitId === ctx.hrUnitId && c.userId === ctx.actor.id,
   );
-  if (isHrCoord) return true;
-  const isHrResp = ctx.snapshot.activeResponsibles.some(
-    (r) => r.unitId === ctx.hrUnitId && r.userId === ctx.actor.id,
-  );
-  return isHrResp;
 }
 
 export function canCreateUserWithRole(ctx: AuthzContext, targetRole: GlobalRole): ValidationResult {
@@ -108,7 +121,7 @@ export function canCreateUserWithRole(ctx: AuthzContext, targetRole: GlobalRole)
     return {
       allowed: false,
       reason:
-        'Yeni kullanıcı oluşturma yetkisi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörü / Sorumlusuna aittir.',
+        'Yeni kullanıcı oluşturma yetkisi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörüne aittir.',
     };
   }
   if (
@@ -131,7 +144,7 @@ export function canDeleteTargetUser(
     return {
       allowed: false,
       reason:
-        'Kullanıcı silme yetkisi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörü / Sorumlusuna aittir.',
+        'Kullanıcı silme yetkisi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörüne aittir.',
     };
   }
   if (targetUser.id === ctx.actor.id) {
@@ -161,7 +174,7 @@ export function canManageTargetUser(
     return {
       allowed: false,
       reason:
-        'Kullanıcı yaşam döngüsü ve profil yönetimi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörü / Sorumlusuna aittir.',
+        'Kullanıcı yaşam döngüsü ve profil yönetimi yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları Birim Koordinatörüne aittir.',
     };
   }
   if (intent === 'status_change' && targetUser.id === ctx.actor.id) {
@@ -209,6 +222,9 @@ export function canAccessTask(
 ): boolean {
   if (isExecutive(ctx.actor)) return true;
   if (task.creatorId === ctx.actor.id || task.assigneeId === ctx.actor.id) return true;
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
   if (task.unitId !== null) {
     const eff = getEffectiveUnitPermissions(ctx.actor, task.unitId, ctx.snapshot);
     if (eff.isMember || eff.permissions.has('view_tasks')) return true;
@@ -288,7 +304,7 @@ export function canAccessMeeting(
   if (meeting.createdBy === ctx.actor.id) return true;
 
   if (meeting.meetingType === 'executive_board') {
-    return ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+    return isExecutiveBoardMember(ctx.actor, ctx.snapshot);
   }
   if (meeting.meetingType === 'ensemble') {
     return isArtisticCoordinator(ctx) || ctx.ensembleAssignments.length > 0;
@@ -336,14 +352,14 @@ export function canAccessResolution(
   ctx: AuthzContext,
   resolution: { responsibleUnitId: number | null; responsibleUserId: number | null },
 ): boolean {
-  if (canAccessExecutiveBoard(ctx.actor)) return true;
-  if (ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id)) return true;
+  if (isExecutiveBoardMember(ctx.actor, ctx.snapshot)) return true;
   if (resolution.responsibleUserId === ctx.actor.id) return true;
   return false;
 }
 
 /**
- * Approvals: GAD, SG, requester, or Coordinator of the submitting unit.
+ * Approvals Visibility: GAD & SG have institutional visibility, plus requester and owning Unit Coordinator.
+ * Note (Stage 1B): Visibility does NOT automatically grant approval decision authority (`canDecideApproval`).
  */
 export function canAccessApproval(
   ctx: AuthzContext,
@@ -355,6 +371,94 @@ export function canAccessApproval(
     return true;
   }
   return false;
+}
+
+const GAD_DESIGNATED_APPROVAL_CATEGORIES = new Set([
+  'artistic',
+  'strategic',
+  'executive',
+  'general_artistic',
+  'repertoire',
+  'production',
+  'sanat',
+  'stratejik',
+]);
+
+const SECRETARIAT_APPROVAL_CATEGORIES = new Set([
+  'governance',
+  'secretariat',
+  'meeting',
+  'kurul',
+  'sekreterya',
+]);
+
+/**
+ * Stage 1B — Separation of Institutional Visibility vs Default Approval Authority:
+ * - General Artistic Director (GAD) has institution-wide visibility (`canAccessApproval`),
+ *   but is NOT automatically the default approver for every unit operational or secretariat item.
+ * - GAD approves explicitly designated artistic/strategic/executive categories, or unit items
+ *   when that unit has no active Unit Coordinator.
+ * - Active Unit Coordinators approve their own unit's operational requests.
+ * - Secretary General (or assigned Executive Board Chair) approves governance/secretariat requests.
+ */
+export function canDecideApproval(
+  ctx: AuthzContext,
+  approval: { category: string; unitId: number | null; requestedBy: number },
+): ValidationResult {
+  const cat = String(approval.category || '').trim().toLowerCase();
+
+  if (GAD_DESIGNATED_APPROVAL_CATEGORIES.has(cat)) {
+    if (ctx.actor.globalRole === 'general_artistic_director') {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: 'Bu sanatsal veya stratejik onay talebi Genel Sanat Yönetmeninin onayına tanımlanmıştır.',
+    };
+  }
+
+  if (SECRETARIAT_APPROVAL_CATEGORIES.has(cat)) {
+    const isBoardChair =
+      ctx.snapshot.boardChairpersonUserId !== undefined &&
+      ctx.snapshot.boardChairpersonUserId !== null &&
+      ctx.snapshot.boardChairpersonUserId === ctx.actor.id;
+    if (ctx.actor.globalRole === 'secretary_general' || isBoardChair) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason:
+        'Kurul ve sekreterya düzeyindeki koordinasyon onayları Genel Sekreter veya Yürütme Kurulu Başkanı tarafından sonuçlandırılır.',
+    };
+  }
+
+  // Unit-level operational approvals
+  if (approval.unitId !== null) {
+    if (isUnitCoordinator(ctx.actor.id, approval.unitId, ctx.snapshot)) {
+      return { allowed: true };
+    }
+    const unitHasActiveCoordinator = ctx.snapshot.activeCoordinators.some(
+      (c) => c.unitId === approval.unitId,
+    );
+    if (!unitHasActiveCoordinator && isExecutive(ctx.actor)) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: unitHasActiveCoordinator
+        ? 'Bu birim düzeyindeki operasyonel onay talebi ilgili Birim Koordinatörünün yetkisindedir. Genel Sanat Yönetmeni görünürlüğe sahiptir ancak otomatik varsayılan onay makamı değildir.'
+        : 'Bu birim onay talebini sonuçlandırma yetkiniz bulunmamaktadır.',
+    };
+  }
+
+  // Institution-wide uncategorized fallback: explicitly scoped to GAD or SG
+  if (isExecutive(ctx.actor)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: 'Bu onay talebini sonuçlandırma yetkiniz bulunmamaktadır.',
+  };
 }
 
 /**
@@ -371,7 +475,7 @@ export function canAccessAnnouncement(
   if (isExecutive(ctx.actor)) return true;
   if (ann.audienceType === 'organization') return true;
   if (ann.audienceType === 'executive_board') {
-    return ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+    return isExecutiveBoardMember(ctx.actor, ctx.snapshot);
   }
   if (ann.audienceType === 'ensemble') {
     return (
@@ -426,9 +530,12 @@ export function canAccessCalendarEvent(
 ): boolean {
   if (isExecutive(ctx.actor)) return true;
   if (ev.creatorId === ctx.actor.id) return true;
+  if (ctx.actor.globalRole === 'advisory_board') {
+    return ev.scope === 'organization';
+  }
   if (ev.scope === 'organization' || ev.scope === 'project') return true;
   if (ev.scope === 'executive') {
-    return ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+    return isExecutiveBoardMember(ctx.actor, ctx.snapshot);
   }
   if (ev.scope === 'personal') {
     return ev.creatorId === ctx.actor.id;
@@ -464,7 +571,7 @@ export function canAccessDocument(
     return ctx.actor.globalRole !== 'external_collaborator';
   }
   if (doc.accessLevel === 'executive') {
-    return ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+    return isExecutiveBoardMember(ctx.actor, ctx.snapshot);
   }
   if (doc.accessLevel === 'ensemble') {
     return (
@@ -594,7 +701,7 @@ export function canAccessChannel(
     return ctx.actor.globalRole !== 'external_collaborator';
   }
   if (channel.channelType === 'executive') {
-    return ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+    return isExecutiveBoardMember(ctx.actor, ctx.snapshot);
   }
   if (channel.channelType === 'unit' && channel.unitId !== null) {
     return canAccessUnitWorkspace(ctx, channel.unitId);
@@ -645,9 +752,274 @@ export function isExternalArtistOnly(ctx: AuthzContext): boolean {
 }
 
 export function canManageArtistPortal(ctx: AuthzContext): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
   if (isExecutive(ctx.actor)) return true;
   if (isArtisticCoordinator(ctx)) return true;
   if (ctx.artisticUnitId && canAccessUnitWorkspace(ctx, ctx.artisticUnitId)) return true;
   return false;
 }
+
+/**
+ * Stage 10C — Financial, Budget & Resource Visibility/Management:
+ * Sensitive institutional finance records are strictly blocked from regular volunteers/members,
+ * Advisory Board, and External Collaborators.
+ * - Executives (GAD & SG) and active coordinators of designated finance/project/resource units can manage.
+ * - Active unit coordinators can view budget summaries scoped to their own unit's projects/events.
+ */
+export function canManageFinancialRecords(ctx: AuthzContext, financeUnitIds: number[] = []): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (isExecutive(ctx.actor)) return true;
+  if (financeUnitIds.length > 0) {
+    return financeUnitIds.some((uid) => isUnitCoordinator(ctx.actor.id, uid, ctx.snapshot));
+  }
+  return false;
+}
+
+export function canViewFinancialRecords(
+  ctx: AuthzContext,
+  options?: { financeUnitIds?: number[]; scopedUnitId?: number | null },
+): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (canManageFinancialRecords(ctx, options?.financeUnitIds)) return true;
+  if (options?.scopedUnitId && isUnitCoordinator(ctx.actor.id, options.scopedUnitId, ctx.snapshot)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Stage 10D — Sustainable Volunteer Capacity & Unit Workload:
+ * Accessible to Executives, HR unit members/officers, and active Unit Coordinators/Responsibles
+ * for balancing workload without exposing sensitive personal contact data.
+ */
+export function canViewHrCapacity(ctx: AuthzContext, targetUnitId?: number | null): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (isExecutive(ctx.actor) || canAccessHrRecords(ctx)) return true;
+  if (targetUnitId) {
+    return (
+      isUnitCoordinator(ctx.actor.id, targetUnitId, ctx.snapshot) ||
+      ctx.snapshot.activeResponsibles.some((r) => r.unitId === targetUnitId && r.userId === ctx.actor.id)
+    );
+  }
+  return (
+    ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id) ||
+    ctx.snapshot.activeResponsibles.some((r) => r.userId === ctx.actor.id)
+  );
+}
+
+/**
+ * Stage 10E — Event & Project Impact Reporting:
+ * Units view & record their own unit's impact reports; GS & GAD see institution-wide summaries.
+ */
+export function canManageImpactReport(ctx: AuthzContext, unitId: number | null): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (isExecutive(ctx.actor)) return true;
+  if (unitId !== null) {
+    const eff = getEffectiveUnitPermissions(ctx.actor, unitId, ctx.snapshot);
+    return eff.isCoordinator || eff.isResponsible;
+  }
+  return false;
+}
+
+/**
+ * Stage 10F — Unified Artistic Production Chain:
+ * Preserves Advisory Board & External Collaborator isolation while uniting Artistic, Ensemble,
+ * Production, and Executive coordination.
+ */
+export function canAccessArtisticPipeline(ctx: AuthzContext): boolean {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (isExecutive(ctx.actor)) return true;
+  if (isArtisticCoordinator(ctx)) return true;
+  if (ctx.artisticUnitId && canAccessUnitWorkspace(ctx, ctx.artisticUnitId)) return true;
+  if (ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id)) return true;
+  if (ctx.ensembleAssignments.length > 0) return true;
+  return false;
+}
+
+/**
+ * CMP OS v4.0.0 — Multi-Entity, Legal Counsel & Delegated Mailbox Authorization
+ *
+ * Single user identity can hold roles across multiple entities (`entity_memberships`),
+ * while membership in one entity NEVER grants automatic access to another entity.
+ */
+export interface EntityMembershipLite {
+  entitySlug: string;
+  roleKey: string;
+  status: string;
+}
+
+export interface MailboxDelegationLite {
+  mailboxEmail: string;
+  delegateUserId: number;
+  canRead: boolean;
+  canDraft: boolean;
+  canSend: boolean;
+  isActive: boolean;
+}
+
+export type LegalScope = 'parantez_legal' | 'cmp_legal';
+
+export function hasEntityRole(
+  memberships: EntityMembershipLite[],
+  entitySlug: string,
+  allowedRoles?: string[],
+): boolean {
+  return memberships.some(
+    (m) =>
+      m.status === 'active' &&
+      m.entitySlug === entitySlug &&
+      (!allowedRoles || allowedRoles.includes(m.roleKey)),
+  );
+}
+
+/**
+ * Founder (GAD) has institutional oversight across entities; Secretary General coordinates CMP & Parantez founding;
+ * non-executives ONLY access Parantez if they hold an active membership on `parantez`.
+ */
+export function canAccessParantez(
+  actor: GovernanceActor,
+  memberships: EntityMembershipLite[],
+): boolean {
+  if (actor.globalRole === 'general_artistic_director' || actor.globalRole === 'secretary_general') {
+    return true;
+  }
+  if (actor.globalRole === 'advisory_board') return false;
+  return hasEntityRole(memberships, 'parantez', [
+    'founder',
+    'board_member',
+    'audit_board',
+    'founding_member',
+    'member',
+    'general_assembly',
+    'legal_counsel_parantez',
+  ]);
+}
+
+export function canManageParantez(
+  actor: GovernanceActor,
+  memberships: EntityMembershipLite[],
+): boolean {
+  if (actor.globalRole === 'general_artistic_director' || actor.globalRole === 'secretary_general') {
+    return true;
+  }
+  if (actor.globalRole === 'advisory_board') return false;
+  return hasEntityRole(memberships, 'parantez', ['founder', 'board_member', 'founding_member']);
+}
+
+export function canAccessVenture(
+  actor: GovernanceActor,
+  ventureSlug: string,
+  memberships: EntityMembershipLite[],
+): boolean {
+  if (actor.globalRole === 'general_artistic_director') return true;
+  if (actor.globalRole === 'advisory_board') return false;
+  if (actor.globalRole === 'secretary_general') {
+    return true;
+  }
+  return hasEntityRole(memberships, ventureSlug, ['founder', 'lead', 'member', 'advisor']);
+}
+
+export function canManageVenture(
+  actor: GovernanceActor,
+  ventureSlug: string,
+  memberships: EntityMembershipLite[],
+): boolean {
+  if (actor.globalRole === 'general_artistic_director') return true;
+  if (actor.globalRole === 'advisory_board') return false;
+  return hasEntityRole(memberships, ventureSlug, ['founder', 'lead']);
+}
+
+/**
+ * Strict Cross-Counsel Isolation:
+ * - `parantez_legal` -> Founder (GAD), SG, or explicitly assigned `legal_counsel_parantez` on `parantez`.
+ * - `cmp_legal` -> Founder (GAD), SG, or explicitly assigned `legal_counsel_cmp` on `cmp`.
+ * - A counsel assigned to `parantez_legal` receives 403 on `cmp_legal` and vice-versa.
+ * - Advisory Board & regular CMP members receive 403.
+ */
+export function canAccessLegalScope(
+  actor: GovernanceActor,
+  scope: LegalScope,
+  memberships: EntityMembershipLite[],
+): boolean {
+  if (actor.globalRole === 'advisory_board') return false;
+  if (actor.globalRole === 'general_artistic_director' || actor.globalRole === 'secretary_general') {
+    return true;
+  }
+  if (scope === 'parantez_legal') {
+    return hasEntityRole(memberships, 'parantez', ['legal_counsel_parantez']);
+  }
+  if (scope === 'cmp_legal') {
+    return hasEntityRole(memberships, 'cmp', ['legal_counsel_cmp']);
+  }
+  return false;
+}
+
+export function canAccessSgDesk(actor: GovernanceActor): boolean {
+  return (
+    actor.globalRole === 'secretary_general' ||
+    actor.globalRole === 'general_artistic_director'
+  );
+}
+
+/**
+ * Strict Delegated Mailbox Access:
+ * - Founder (GAD) accesses `efe.ozkan@cagdasmuzik.com` and institutional mailboxes.
+ * - Secretary General accesses `pinar.azizoglu@cagdasmuzik.com`, plus `efe.ozkan@cagdasmuzik.com`
+ *   (or another mailbox) ONLY when explicitly granted via `mailbox_delegations`.
+ * - Unit coordinators/members ONLY access their own assigned unit mailbox(es) or explicitly delegated mailboxes.
+ */
+export function canAccessMailboxEmail(params: {
+  actor: GovernanceActor & { email?: string };
+  mailboxEmail: string;
+  ownUnitMailboxEmails: string[];
+  activeDelegations: MailboxDelegationLite[];
+  intent?: 'read' | 'draft' | 'send';
+}): boolean {
+  const email = params.mailboxEmail.trim().toLowerCase();
+  const intent = params.intent || 'read';
+  if (!email) return false;
+  if (params.actor.globalRole === 'advisory_board' || params.actor.globalRole === 'external_collaborator') {
+    return false;
+  }
+  if (params.actor.globalRole === 'general_artistic_director') {
+    return true;
+  }
+  if (params.actor.email && email === params.actor.email.trim().toLowerCase()) {
+    return true;
+  }
+  if (
+    params.actor.globalRole === 'secretary_general' &&
+    (email === 'pinar.azizoglu@cagdasmuzik.com' || email === 'sekreterya@cagdasmuzik.com')
+  ) {
+    return true;
+  }
+  const normalizedOwn = params.ownUnitMailboxEmails.map((e) => e.trim().toLowerCase());
+  if (normalizedOwn.includes(email)) {
+    return true;
+  }
+  const delegation = params.activeDelegations.find(
+    (d) =>
+      d.isActive &&
+      d.delegateUserId === params.actor.id &&
+      d.mailboxEmail.trim().toLowerCase() === email,
+  );
+  if (!delegation) return false;
+  if (intent === 'send') return delegation.canSend;
+  if (intent === 'draft') return delegation.canDraft;
+  return delegation.canRead;
+}
+
+
 

@@ -11,6 +11,11 @@ import {
 import { api } from '../lib/api.ts';
 import { RelatedRecordsPanel } from './KnowledgeGraphWorkspace.tsx';
 import { RecognitionBadgeEmblem, RoleBadge } from './ui/CmpUi.tsx';
+import {
+  HrCapacityPanel,
+  ImpactReportsPanel,
+  InstitutionalMemoryPanel,
+} from './Stage10Panels.tsx';
 
 interface UnitRef {
   id: number;
@@ -25,6 +30,7 @@ interface WorkspaceProps {
   units: UnitRef[];
   selectedMemberId?: number | null;
   onSelectMember?: (memberId: number | null) => void;
+  onNavigatePath?: (path: string) => void;
 }
 
 const CRM_CATEGORY_LABELS: Record<string, string> = {
@@ -74,6 +80,7 @@ export function InstitutionalSystemsWorkspace({
   units,
   selectedMemberId = null,
   onSelectMember,
+  onNavigatePath,
 }: WorkspaceProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -936,6 +943,7 @@ export function InstitutionalSystemsWorkspace({
               ))}
             </div>
           )}
+          <HrCapacityPanel />
         </div>
       )}
 
@@ -960,6 +968,8 @@ export function InstitutionalSystemsWorkspace({
               <span>Yeni Rehber Ekle</span>
             </button>
           </div>
+
+          <InstitutionalMemoryPanel onNavigatePath={onNavigatePath} />
 
           {showNewKb && (
             <form
@@ -1433,6 +1443,7 @@ export function InstitutionalSystemsWorkspace({
               </div>
             )}
           </div>
+          <ImpactReportsPanel />
         </div>
       )}
 

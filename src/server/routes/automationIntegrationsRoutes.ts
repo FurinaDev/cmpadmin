@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Router } from 'express';
-import { isExecutive } from '../../domain/authorization.ts';
+import { canManageSystemAdministration, isExecutive } from '../../domain/authorization.ts';
+import { parseNotificationPreferences } from '../../domain/notificationPolicy.ts';
 import { dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { getDatabaseStatus } from '../database/adapter.ts';
@@ -12,6 +13,7 @@ import {
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
 import { getEncryptionStatus } from '../crypto/fieldEncryption.ts';
+import { auditProductionEnv } from '../config/envAudit.ts';
 import { generateOpaqueToken, hashToken, safeJsonParse } from '../security.ts';
 
 // Simple per-token in-memory rate window for external API calls (bounded)
@@ -58,7 +60,45 @@ export function createAutomationIntegrationsRouter(): Router {
        LIMIT 60`,
     );
 
+    const [lastCronRow, lastAnyRow, stats24hRow, activeLocks] = await Promise.all([
+      dbClient.get<{ started_at: string; status: string }>(
+        `SELECT started_at, status FROM automation_runs WHERE trigger_source = 'cron' ORDER BY id DESC LIMIT 1`,
+      ),
+      dbClient.get<{ started_at: string; status: string }>(
+        `SELECT started_at, status FROM automation_runs ORDER BY id DESC LIMIT 1`,
+      ),
+      dbClient.get<{ total_24h: number; failed_24h: number }>(
+        `SELECT COUNT(*) AS total_24h,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_24h
+         FROM automation_runs
+         WHERE started_at >= ?`,
+        [new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')],
+      ),
+      dbClient.query<{ lock_name: string; locked_by: string; expires_at: string }>(
+        `SELECT lock_name, locked_by, expires_at FROM automation_job_locks WHERE expires_at > ?`,
+        [utcNowSql()],
+      ),
+    ]);
+
+    const cronHealth = {
+      cronSecretConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+      recommendedSchedule: '*/15 * * * *',
+      timezone: 'Europe/Istanbul',
+      lastCronRunAt: lastCronRow?.started_at || null,
+      lastCronStatus: lastCronRow?.status || null,
+      lastAnyRunAt: lastAnyRow?.started_at || null,
+      totalRuns24h: Number(stats24hRow?.total_24h || 0),
+      failedRuns24h: Number(stats24hRow?.failed_24h || 0),
+      activeLocks: activeLocks.map((l) => ({
+        lockKey: l.lock_name,
+        lockedBy: l.locked_by,
+        expiresAt: l.expires_at,
+      })),
+      productionCronObserved: Boolean(lastCronRow?.started_at),
+    };
+
     return res.json({
+      cronHealth,
       rules: rules.map((r) => ({
         id: Number(r.id),
         slug: r.slug,
@@ -94,6 +134,42 @@ export function createAutomationIntegrationsRouter(): Router {
         startedAt: x.started_at,
         finishedAt: x.finished_at,
       })),
+    });
+  });
+
+  router.get('/automation/health', requireAuth, async (req: AuthedRequest, res) => {
+    const authz = req.authz!;
+    const canManage =
+      isExecutive(authz.actor) ||
+      authz.snapshot.activeCoordinators.some((c) => c.userId === authz.actor.id);
+    if (!canManage) {
+      return res.status(403).json({ error: 'Otomasyon sağlık durumu yalnızca yöneticiler ve birim koordinatörleri tarafından görüntülenebilir.' });
+    }
+    const [lastCronRow, stats24hRow, activeLocks, enabledRulesRow] = await Promise.all([
+      dbClient.get<{ started_at: string; status: string }>(
+        `SELECT started_at, status FROM automation_runs WHERE trigger_source = 'cron' ORDER BY id DESC LIMIT 1`,
+      ),
+      dbClient.get<{ total_24h: number; failed_24h: number }>(
+        `SELECT COUNT(*) AS total_24h, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_24h FROM automation_runs WHERE started_at >= ?`,
+        [new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')],
+      ),
+      dbClient.query<{ lock_name: string; locked_by: string; expires_at: string }>(
+        `SELECT lock_name, locked_by, expires_at FROM automation_job_locks WHERE expires_at > ?`,
+        [utcNowSql()],
+      ),
+      dbClient.get<{ c: number }>(`SELECT COUNT(*) AS c FROM automation_rules WHERE is_enabled = 1`),
+    ]);
+    return res.json({
+      cronSecretConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+      recommendedSchedule: '*/15 * * * *',
+      timezone: 'Europe/Istanbul',
+      enabledRulesCount: Number(enabledRulesRow?.c || 0),
+      lastCronRunAt: lastCronRow?.started_at || null,
+      lastCronStatus: lastCronRow?.status || null,
+      totalRuns24h: Number(stats24hRow?.total_24h || 0),
+      failedRuns24h: Number(stats24hRow?.failed_24h || 0),
+      activeLocksCount: activeLocks.length,
+      productionCronObserved: Boolean(lastCronRow?.started_at),
     });
   });
 
@@ -325,20 +401,14 @@ export function createAutomationIntegrationsRouter(): Router {
   // 2. SETTINGS & CONTROL CENTER + EXTERNAL API TOKENS & WEBHOOKS
   // ==========================================================================
   router.get('/settings/overview', requireAuth, async (req: AuthedRequest, res) => {
-    const isExecUser = isExecutive(req.authz!.actor);
+    const isExecUser = canManageSystemAdministration(req.authz!);
     const dbStatus = await getDatabaseStatus(dbClient);
 
     const profileRow = await dbClient.get<{ notification_prefs_json: string }>(
       'SELECT notification_prefs_json FROM user_profiles WHERE user_id = ?',
       [req.user!.id],
     );
-    const notificationPrefs = safeJsonParse(profileRow?.notification_prefs_json, {
-      tasks: true,
-      mentions: true,
-      announcements: true,
-      approvals: true,
-      automations: true,
-    });
+    const notificationPrefs = parseNotificationPreferences(profileRow?.notification_prefs_json);
 
     const activeSessions = await dbClient.query<{ id: number; created_at: string; expires_at: string }>(
       'SELECT id, created_at, expires_at FROM user_sessions WHERE user_id = ? AND expires_at > ? ORDER BY id DESC',
@@ -350,7 +420,7 @@ export function createAutomationIntegrationsRouter(): Router {
         isExecutive: false,
         notificationPrefs,
         activeSessions,
-        appVersion: '2.7.0',
+        appVersion: '4.0.0',
       });
     }
 
@@ -369,15 +439,17 @@ export function createAutomationIntegrationsRouter(): Router {
     const migrations = await dbClient.query<any>(
       'SELECT version, description, applied_at FROM schema_migrations ORDER BY id DESC',
     );
+    const envAudit = auditProductionEnv();
 
     return res.json({
       isExecutive: true,
-      appVersion: '2.7.0',
+      appVersion: '4.0.0',
       notificationPrefs,
       activeSessions,
       database: dbStatus,
       encryption: getEncryptionStatus(),
       migrations,
+      envAudit,
       integrations: {
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
         googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
@@ -418,13 +490,7 @@ export function createAutomationIntegrationsRouter(): Router {
   });
 
   router.put('/settings/notification-prefs', requireAuth, async (req: AuthedRequest, res) => {
-    const prefs = {
-      tasks: Boolean(req.body?.tasks ?? true),
-      mentions: Boolean(req.body?.mentions ?? true),
-      announcements: Boolean(req.body?.announcements ?? true),
-      approvals: Boolean(req.body?.approvals ?? true),
-      automations: Boolean(req.body?.automations ?? true),
-    };
+    const prefs = parseNotificationPreferences(req.body || {});
     const existing = await dbClient.get<{ user_id: number }>('SELECT user_id FROM user_profiles WHERE user_id = ?', [req.user!.id]);
     if (existing) {
       await dbClient.run('UPDATE user_profiles SET notification_prefs_json = ?, updated_at = ? WHERE user_id = ?', [
@@ -443,8 +509,8 @@ export function createAutomationIntegrationsRouter(): Router {
   });
 
   router.post('/integrations/tokens', requireAuth, async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
-      return res.status(403).json({ error: 'Dış API anahtarı oluşturma yetkisi yalnızca Genel Sanat Yönetmeni ve Genel Sekreterliğe aittir.' });
+    if (!canManageSystemAdministration(req.authz!)) {
+      return res.status(403).json({ error: 'Dış API anahtarı oluşturma yetkisi yalnızca sistem yönetimine aittir.' });
     }
     const { name, serviceAccount = 'external-automation', scopes = ['sync:write'], rateLimitPerMin = 60 } = req.body || {};
     if (!name || String(name).trim().length < 2) {
@@ -471,7 +537,7 @@ export function createAutomationIntegrationsRouter(): Router {
   });
 
   router.delete('/integrations/tokens/:id', requireAuth, async (req: AuthedRequest, res) => {
-    if (!isExecutive(req.authz!.actor)) {
+    if (!canManageSystemAdministration(req.authz!)) {
       return res.status(403).json({ error: 'API anahtarı iptal yetkiniz yok.' });
     }
     const id = Number(req.params.id);

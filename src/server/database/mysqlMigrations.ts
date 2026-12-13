@@ -1712,6 +1712,713 @@ export const MYSQL_MIGRATIONS: MysqlMigration[] = [
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ],
   },
+  {
+    version: '009_v300_org_membership_and_board_model',
+    description:
+      'Stage 1A: Allow multi-unit coordinators (add non-unique FK index then drop uq_one_unit_per_coordinator without data loss), add executive_board_members, executive_board_settings, and executive_board_membership_history',
+    statements: [
+      `ALTER TABLE active_unit_coordinators ADD INDEX idx_auc_user (user_id)`,
+      `ALTER TABLE active_unit_coordinators DROP INDEX uq_one_unit_per_coordinator`,
+      `CREATE TABLE IF NOT EXISTS executive_board_members (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        membership_type ENUM('appointed','ex_officio') NOT NULL DEFAULT 'appointed',
+        seat_title VARCHAR(160) NOT NULL DEFAULT 'Yürütme Kurulu Üyesi',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        appointed_by BIGINT UNSIGNED NULL,
+        appointed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        removed_by BIGINT UNSIGNED NULL,
+        removed_at DATETIME NULL,
+        notes TEXT NULL,
+        UNIQUE KEY uq_ebm_user (user_id),
+        KEY idx_ebm_active (is_active, user_id),
+        CONSTRAINT fk_ebm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_ebm_by FOREIGN KEY (appointed_by) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ebm_rem FOREIGN KEY (removed_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS executive_board_settings (
+        id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+        chairperson_user_id BIGINT UNSIGNED NULL,
+        chairperson_source ENUM('secretary_general_default','assigned') NOT NULL DEFAULT 'secretary_general_default',
+        chairperson_assigned_by BIGINT UNSIGNED NULL,
+        chairperson_assigned_at DATETIME NULL,
+        voting_policy_json JSON NULL,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_ebs_chair FOREIGN KEY (chairperson_user_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ebs_by FOREIGN KEY (chairperson_assigned_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `INSERT IGNORE INTO executive_board_settings (id, chairperson_source) VALUES (1, 'secretary_general_default')`,
+      `CREATE TABLE IF NOT EXISTS executive_board_membership_history (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        action ENUM('appointed','removed','chair_assigned','chair_reset_default') NOT NULL,
+        performed_by BIGINT UNSIGNED NOT NULL,
+        notes TEXT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_ebmh_user (user_id, created_at),
+        CONSTRAINT fk_ebmh_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_ebmh_by FOREIGN KEY (performed_by) REFERENCES users(id) ON DELETE RESTRICT
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
+  {
+    version: '010_v310_task_relations_journey_roadmap',
+    description:
+      'Stage 2B & Stage 3: Add tasks.project_id and tasks.meeting_id FKs with safe exact-match backfill, plus separate cmp_journey_events (3A) and cmp_os_roadmap_items (3B) tables',
+    statements: [
+      `ALTER TABLE tasks ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE tasks ADD COLUMN meeting_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE tasks ADD INDEX idx_tasks_project_id (project_id)`,
+      `ALTER TABLE tasks ADD INDEX idx_tasks_meeting_id (meeting_id)`,
+      `ALTER TABLE tasks ADD CONSTRAINT fk_tasks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE tasks ADD CONSTRAINT fk_tasks_meeting FOREIGN KEY (meeting_id) REFERENCES board_meetings(id) ON DELETE SET NULL`,
+      `UPDATE tasks t
+       JOIN (
+         SELECT LOWER(TRIM(code)) AS match_key, MIN(id) AS project_id
+         FROM projects
+         WHERE TRIM(COALESCE(code, '')) <> ''
+         GROUP BY LOWER(TRIM(code))
+         HAVING COUNT(*) = 1
+       ) pm ON pm.match_key = LOWER(TRIM(t.project_name))
+       SET t.project_id = pm.project_id
+       WHERE t.project_id IS NULL AND TRIM(COALESCE(t.project_name, '')) <> ''`,
+      `UPDATE tasks t
+       JOIN (
+         SELECT LOWER(TRIM(title)) AS match_key, MIN(id) AS project_id
+         FROM projects
+         WHERE TRIM(COALESCE(title, '')) <> ''
+         GROUP BY LOWER(TRIM(title))
+         HAVING COUNT(*) = 1
+       ) pm ON pm.match_key = LOWER(TRIM(t.project_name))
+       SET t.project_id = pm.project_id
+       WHERE t.project_id IS NULL AND TRIM(COALESCE(t.project_name, '')) <> ''`,
+      `CREATE TABLE IF NOT EXISTS cmp_journey_events (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        event_date DATE NOT NULL,
+        date_precision ENUM('day','month','year') NOT NULL DEFAULT 'day',
+        title VARCHAR(255) NOT NULL,
+        category ENUM('founding','event_concert','project','artistic_production','new_unit','meeting_decision','collaboration','milestone') NOT NULL DEFAULT 'milestone',
+        short_summary TEXT NULL,
+        detailed_description LONGTEXT NULL,
+        related_project_id BIGINT UNSIGNED NULL,
+        related_event_id BIGINT UNSIGNED NULL,
+        related_unit_id BIGINT UNSIGNED NULL,
+        document_url VARCHAR(512) NOT NULL DEFAULT '',
+        document_label VARCHAR(200) NOT NULL DEFAULT '',
+        visibility ENUM('public_all','internal_all','board_and_coordinators','executives_only') NOT NULL DEFAULT 'internal_all',
+        is_future_plan TINYINT(1) NOT NULL DEFAULT 0,
+        is_archived TINYINT(1) NOT NULL DEFAULT 0,
+        created_by BIGINT UNSIGNED NULL,
+        updated_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_journey_date (is_archived, event_date, id),
+        KEY idx_journey_cat (category, visibility),
+        CONSTRAINT fk_je_proj FOREIGN KEY (related_project_id) REFERENCES projects(id) ON DELETE SET NULL,
+        CONSTRAINT fk_je_event FOREIGN KEY (related_event_id) REFERENCES events(id) ON DELETE SET NULL,
+        CONSTRAINT fk_je_unit FOREIGN KEY (related_unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_je_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_je_updated FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS cmp_os_roadmap_items (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        phase_code VARCHAR(40) NOT NULL,
+        phase_order INT NOT NULL DEFAULT 10,
+        milestone_label VARCHAR(160) NOT NULL DEFAULT '',
+        title VARCHAR(255) NOT NULL,
+        short_description TEXT NULL,
+        technical_details LONGTEXT NULL,
+        planned_date VARCHAR(32) NULL,
+        completed_date VARCHAR(32) NULL,
+        status ENUM('planned','in_progress','completed','deferred','blocked') NOT NULL DEFAULT 'planned',
+        owner_label VARCHAR(160) NOT NULL DEFAULT '',
+        progress_note VARCHAR(255) NOT NULL DEFAULT '',
+        progress_pct TINYINT UNSIGNED NULL,
+        is_archived TINYINT(1) NOT NULL DEFAULT 0,
+        created_by BIGINT UNSIGNED NULL,
+        updated_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_roadmap_order (is_archived, phase_order, id),
+        CONSTRAINT fk_rm_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_rm_updated FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
+  {
+    version: '011_v320_cross_unit_process_integration',
+    description:
+      'Stage 2D: Connect events->projects/owner/post-notes, tasks->events/due_date_locked, comms->projects/events/approval, hr_applications->onboarded_user, notifications.dedupe_key, and cross_unit_requests',
+    statements: [
+      `ALTER TABLE events ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE events ADD COLUMN owner_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE events ADD COLUMN post_event_notes TEXT NULL`,
+      `ALTER TABLE events ADD INDEX idx_events_project_id (project_id)`,
+      `ALTER TABLE events ADD CONSTRAINT fk_events_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE events ADD CONSTRAINT fk_events_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE tasks ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE tasks ADD COLUMN due_date_locked TINYINT(1) NOT NULL DEFAULT 0`,
+      `ALTER TABLE tasks ADD INDEX idx_tasks_event_id (event_id)`,
+      `ALTER TABLE tasks ADD CONSTRAINT fk_tasks_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE comm_content_items ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN request_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN approval_status VARCHAR(32) NOT NULL DEFAULT 'not_required'`,
+      `ALTER TABLE comm_content_items ADD COLUMN approver_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN approved_at DATETIME NULL`,
+      `ALTER TABLE comm_content_items ADD INDEX idx_cci_project_event (project_id, event_id)`,
+      `ALTER TABLE comm_content_items ADD CONSTRAINT fk_cci_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE comm_content_items ADD CONSTRAINT fk_cci_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+      `ALTER TABLE comm_content_items ADD CONSTRAINT fk_cci_approver FOREIGN KEY (approver_id) REFERENCES users(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE hr_applications ADD COLUMN onboarded_user_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE hr_applications ADD COLUMN onboarded_at DATETIME NULL`,
+      `ALTER TABLE hr_applications ADD CONSTRAINT fk_hra_onboarded FOREIGN KEY (onboarded_user_id) REFERENCES users(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE notifications ADD COLUMN dedupe_key VARCHAR(160) NULL`,
+      `ALTER TABLE notifications ADD INDEX idx_notifications_user_dedupe (user_id, dedupe_key)`,
+
+      `CREATE TABLE IF NOT EXISTS cross_unit_requests (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        code VARCHAR(32) NOT NULL,
+        requester_unit_id BIGINT UNSIGNED NULL,
+        target_unit_id BIGINT UNSIGNED NOT NULL,
+        project_id BIGINT UNSIGNED NULL,
+        event_id BIGINT UNSIGNED NULL,
+        title VARCHAR(255) NOT NULL,
+        description TEXT NULL,
+        request_type ENUM('general','comms_content','hr_volunteer','event_info','logistics') NOT NULL DEFAULT 'general',
+        status ENUM('open','in_progress','completed','declined') NOT NULL DEFAULT 'open',
+        priority ENUM('low','normal','high','critical') NOT NULL DEFAULT 'normal',
+        requester_id BIGINT UNSIGNED NOT NULL,
+        assignee_id BIGINT UNSIGNED NULL,
+        due_date VARCHAR(32) NULL,
+        response_note TEXT NULL,
+        linked_task_id BIGINT UNSIGNED NULL,
+        linked_content_id BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_cur_code (code),
+        KEY idx_cur_target_status (target_unit_id, status, id),
+        KEY idx_cur_project_event (project_id, event_id),
+        CONSTRAINT fk_cur_req_unit FOREIGN KEY (requester_unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_cur_tgt_unit FOREIGN KEY (target_unit_id) REFERENCES units(id) ON DELETE CASCADE,
+        CONSTRAINT fk_cur_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
+        CONSTRAINT fk_cur_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL,
+        CONSTRAINT fk_cur_requester FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE RESTRICT,
+        CONSTRAINT fk_cur_assignee FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_cur_task FOREIGN KEY (linked_task_id) REFERENCES tasks(id) ON DELETE SET NULL,
+        CONSTRAINT fk_cur_content FOREIGN KEY (linked_content_id) REFERENCES comm_content_items(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
+  {
+    version: '012_v330_board_voting_approvals_workspace',
+    description:
+      'Stages 4, 5 & 6B: Add board_agenda_proposals, board_resolution_votes, resolution voting/execution fields, tasks.resolution_id FK + dedupe key, approval_routing_policies, and bidirectional Google Calendar sync metadata',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS board_agenda_proposals (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        meeting_id BIGINT UNSIGNED NULL,
+        title VARCHAR(255) NOT NULL,
+        description TEXT NULL,
+        proposed_by BIGINT UNSIGNED NOT NULL,
+        status ENUM('proposed','accepted','deferred','rejected') NOT NULL DEFAULT 'proposed',
+        review_note TEXT NULL,
+        reviewed_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_bap_meeting_status (meeting_id, status, id),
+        CONSTRAINT fk_bap_meeting FOREIGN KEY (meeting_id) REFERENCES board_meetings(id) ON DELETE SET NULL,
+        CONSTRAINT fk_bap_proposer FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE RESTRICT,
+        CONSTRAINT fk_bap_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `ALTER TABLE board_resolutions ADD COLUMN proposal_title VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE board_resolutions ADD COLUMN voting_status VARCHAR(32) NOT NULL DEFAULT 'not_opened'`,
+      `ALTER TABLE board_resolutions ADD COLUMN voting_opened_at DATETIME NULL`,
+      `ALTER TABLE board_resolutions ADD COLUMN voting_closes_at DATETIME NULL`,
+      `ALTER TABLE board_resolutions ADD COLUMN voting_closed_at DATETIME NULL`,
+      `ALTER TABLE board_resolutions ADD COLUMN voting_result_summary_json JSON NULL`,
+      `ALTER TABLE board_resolutions ADD COLUMN execution_status VARCHAR(32) NOT NULL DEFAULT 'not_started'`,
+
+      `CREATE TABLE IF NOT EXISTS board_resolution_votes (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        resolution_id BIGINT UNSIGNED NOT NULL,
+        voter_id BIGINT UNSIGNED NOT NULL,
+        vote ENUM('approve','reject','abstain') NOT NULL,
+        vote_weight DECIMAL(6,2) NOT NULL DEFAULT 1.00,
+        rationale TEXT NULL,
+        voted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_brv_res_voter (resolution_id, voter_id),
+        KEY idx_brv_resolution (resolution_id, vote),
+        CONSTRAINT fk_brv_resolution FOREIGN KEY (resolution_id) REFERENCES board_resolutions(id) ON DELETE CASCADE,
+        CONSTRAINT fk_brv_voter FOREIGN KEY (voter_id) REFERENCES users(id) ON DELETE RESTRICT
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `ALTER TABLE tasks ADD COLUMN resolution_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE tasks ADD COLUMN resolution_item_key VARCHAR(120) NULL`,
+      `ALTER TABLE tasks ADD INDEX idx_tasks_resolution_id (resolution_id)`,
+      `ALTER TABLE tasks ADD INDEX idx_tasks_resolution_item (resolution_id, resolution_item_key)`,
+      `ALTER TABLE tasks ADD CONSTRAINT fk_tasks_resolution FOREIGN KEY (resolution_id) REFERENCES board_resolutions(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE approvals ADD COLUMN due_date VARCHAR(32) NULL`,
+      `ALTER TABLE approvals ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE approvals ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE approvals ADD CONSTRAINT fk_approvals_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE approvals ADD CONSTRAINT fk_approvals_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+
+      `CREATE TABLE IF NOT EXISTS approval_routing_policies (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        policy_key VARCHAR(80) NOT NULL,
+        label VARCHAR(200) NOT NULL,
+        approver_scope ENUM('unit_coordinator','comms_coordinator','secretary_general','general_artistic_director','executive_board','executives') NOT NULL DEFAULT 'unit_coordinator',
+        require_revision_note TINYINT(1) NOT NULL DEFAULT 1,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        updated_by BIGINT UNSIGNED NULL,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_arp_key (policy_key),
+        CONSTRAINT fk_arp_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `INSERT IGNORE INTO approval_routing_policies (policy_key, label, approver_scope) VALUES
+        ('unit_operational', 'Birim İçi Operasyonel Talepler', 'unit_coordinator'),
+        ('comms_content', 'Kurumsal İletişim Yayın Onayı', 'comms_coordinator'),
+        ('secretariat_admin', 'Genel Sekreterlik İdari & Koordinasyon Onayları', 'secretary_general'),
+        ('artistic_strategic', 'Sanatsal & Stratejik Onaylar', 'general_artistic_director'),
+        ('outbound_mail', 'Kurumsal Dış E-posta Gönderim Onayı', 'unit_coordinator'),
+        ('automation_critical', 'Kritik Otomasyon İnsan Onayı', 'executives')`,
+
+      `ALTER TABLE calendar_events ADD COLUMN google_etag VARCHAR(160) NOT NULL DEFAULT ''`,
+      `ALTER TABLE calendar_events ADD COLUMN google_updated_at VARCHAR(64) NULL`,
+      `ALTER TABLE calendar_events ADD COLUMN sync_conflict_note TEXT NULL`,
+      `ALTER TABLE calendar_events ADD COLUMN sync_retry_count INT NOT NULL DEFAULT 0`,
+
+      `ALTER TABLE google_workspace_connections ADD COLUMN calendar_sync_token VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE google_workspace_connections ADD COLUMN last_calendar_pull_at DATETIME NULL`,
+    ],
+  },
+  {
+    version: '013_v340_stage10_institutional_expansion',
+    description:
+      'Stage 10B-10F: Knowledge memory links, project/event budgets & sponsorships, sustainable volunteer capacity/training, event/project impact reports, and unified artistic production chain links',
+    statements: [
+      `ALTER TABLE knowledge_articles ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE knowledge_articles ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE knowledge_articles ADD COLUMN resolution_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE knowledge_articles ADD COLUMN meeting_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE knowledge_articles ADD COLUMN linked_document_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE knowledge_articles ADD COLUMN google_drive_url VARCHAR(512) NOT NULL DEFAULT ''`,
+      `ALTER TABLE knowledge_articles ADD CONSTRAINT fk_ka_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE knowledge_articles ADD CONSTRAINT fk_ka_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+      `ALTER TABLE knowledge_articles ADD CONSTRAINT fk_ka_resolution FOREIGN KEY (resolution_id) REFERENCES board_resolutions(id) ON DELETE SET NULL`,
+      `ALTER TABLE knowledge_articles ADD CONSTRAINT fk_ka_meeting FOREIGN KEY (meeting_id) REFERENCES board_meetings(id) ON DELETE SET NULL`,
+      `ALTER TABLE knowledge_articles ADD CONSTRAINT fk_ka_document FOREIGN KEY (linked_document_id) REFERENCES documents(id) ON DELETE SET NULL`,
+
+      `ALTER TABLE budget_entries ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE budget_entries ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE budget_entries ADD COLUMN funding_opportunity_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE budget_entries ADD COLUMN source_name VARCHAR(200) NOT NULL DEFAULT ''`,
+      `ALTER TABLE budget_entries ADD INDEX idx_budget_project (project_id)`,
+      `ALTER TABLE budget_entries ADD INDEX idx_budget_event (event_id)`,
+      `ALTER TABLE budget_entries ADD CONSTRAINT fk_be_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE budget_entries ADD CONSTRAINT fk_be_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+      `ALTER TABLE budget_entries ADD CONSTRAINT fk_be_funding FOREIGN KEY (funding_opportunity_id) REFERENCES funding_opportunities(id) ON DELETE SET NULL`,
+
+      `CREATE TABLE IF NOT EXISTS sponsorship_records (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        sponsor_name VARCHAR(200) NOT NULL,
+        support_type ENUM('grant','sponsorship','in_kind','institutional_support') NOT NULL DEFAULT 'sponsorship',
+        stage ENUM('prospect','proposal_sent','negotiation','confirmed','received','declined') NOT NULL DEFAULT 'prospect',
+        estimated_amount DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+        confirmed_amount DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+        currency VARCHAR(12) NOT NULL DEFAULT 'TRY',
+        project_id BIGINT UNSIGNED NULL,
+        event_id BIGINT UNSIGNED NULL,
+        unit_id BIGINT UNSIGNED NULL,
+        deadline VARCHAR(32) NOT NULL DEFAULT '',
+        contact_name VARCHAR(200) NOT NULL DEFAULT '',
+        notes TEXT NULL,
+        created_by BIGINT UNSIGNED NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_sponsorship_stage (stage, deadline),
+        CONSTRAINT fk_sr_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
+        CONSTRAINT fk_sr_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL,
+        CONSTRAINT fk_sr_unit FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_sr_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `ALTER TABLE user_profiles ADD COLUMN weekly_hours_capacity INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE user_profiles ADD COLUMN availability_status VARCHAR(32) NOT NULL DEFAULT 'available'`,
+      `ALTER TABLE user_profiles ADD COLUMN volunteer_preferences_json JSON NULL`,
+      `ALTER TABLE user_profiles ADD COLUMN training_records_json JSON NULL`,
+
+      `CREATE TABLE IF NOT EXISTS impact_reports (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_type ENUM('event','project') NOT NULL,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        unit_id BIGINT UNSIGNED NULL,
+        attendee_count INT NULL,
+        accessibility_practices_json JSON NULL,
+        accessibility_notes TEXT NULL,
+        artist_feedback TEXT NULL,
+        participant_feedback TEXT NULL,
+        social_reach INT NULL,
+        social_engagement INT NULL,
+        planned_outputs_json JSON NULL,
+        actual_outputs_json JSON NULL,
+        evaluation_summary TEXT NULL,
+        recorded_by BIGINT UNSIGNED NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_impact_entity (entity_type, entity_id),
+        KEY idx_impact_unit_entity (unit_id, entity_type),
+        CONSTRAINT fk_ir_unit FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ir_recorded FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `ALTER TABLE production_lifecycle_items ADD COLUMN open_call_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE production_lifecycle_items ADD COLUMN repertoire_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE production_lifecycle_items ADD COLUMN ensemble_production_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE production_lifecycle_items ADD COLUMN project_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE production_lifecycle_items ADD COLUMN event_id BIGINT UNSIGNED NULL`,
+      `ALTER TABLE production_lifecycle_items ADD COLUMN archive_summary TEXT NULL`,
+      `ALTER TABLE production_lifecycle_items ADD CONSTRAINT fk_pli_open_call FOREIGN KEY (open_call_id) REFERENCES artistic_open_calls(id) ON DELETE SET NULL`,
+      `ALTER TABLE production_lifecycle_items ADD CONSTRAINT fk_pli_repertoire FOREIGN KEY (repertoire_id) REFERENCES artistic_repertoire(id) ON DELETE SET NULL`,
+      `ALTER TABLE production_lifecycle_items ADD CONSTRAINT fk_pli_ensemble FOREIGN KEY (ensemble_production_id) REFERENCES ensemble_productions(id) ON DELETE SET NULL`,
+      `ALTER TABLE production_lifecycle_items ADD CONSTRAINT fk_pli_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL`,
+      `ALTER TABLE production_lifecycle_items ADD CONSTRAINT fk_pli_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL`,
+    ],
+  },
+  {
+    version: '014_v400_institutional_venture_os',
+    description:
+      'CMP OS v4.0.0: Multi-entity architecture (CMP, Parantez Derneği, Ventures + Business Model Canvas, Scoped Legal Counsel), Founder Quick Capture & SG Command Desk, real workload hours, progressive Comms production fields, Event Technical Rider, and Delegated Mailboxes',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS entities (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        slug VARCHAR(64) NOT NULL,
+        name VARCHAR(200) NOT NULL,
+        entity_type ENUM('platform','association','venture') NOT NULL DEFAULT 'platform',
+        legal_status ENUM('active','pre_incorporation','incorporating','incorporated') NOT NULL DEFAULT 'active',
+        description TEXT NULL,
+        vision TEXT NULL,
+        problem_statement TEXT NULL,
+        solution_statement TEXT NULL,
+        stage VARCHAR(64) NOT NULL DEFAULT 'active',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        metadata_json JSON NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_entities_slug (slug),
+        CONSTRAINT fk_ent_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `INSERT IGNORE INTO entities (slug, name, entity_type, legal_status, description, vision, stage, is_active) VALUES
+        ('cmp', 'Çağdaş Müzik Platformu (CMP)', 'platform', 'active', 'Çağdaş müzik üretimi, sanat yönetimi, gençlik katılımı ve kurumsal operasyon platformu.', 'Türkiye ve uluslararası çağdaş müzik ekosisteminde erişilebilir, sürdürülebilir ve yenilikçi bir kurumsal platform.', 'active', 1),
+        ('parantez', 'Parantez Derneği', 'association', 'pre_incorporation', 'Gençlik odaklı kültür, sanat ve sivil toplum çalışmalarını yürütmek üzere kuruluş aşamasındaki bağımsız dernek.', 'Bağımsız tüzel kişilik ile gençlerin kültür-sanat ve sivil toplum projelerini güçlendirmek.', 'kurulus_hazirligi', 1),
+        ('sanatsahnede', 'SanatSahnede', 'venture', 'pre_incorporation', 'Sanatçılar, mekanlar ve etkinlik organizatörleri için dijital ekosistem ve etkileşim platformu.', 'Sanat üreticileri ile sahne ve izleyici arasındaki erişim engellerini azaltan sürdürülebilir dijital altyapı.', 'dogrulama', 1),
+        ('oyunekipman', 'OyuneKipman.com', 'venture', 'pre_incorporation', 'Oyuncu ekipmanları, inceleme ve topluluk odaklı B2C/C2C ticari girişim ve espor ekosistemi.', 'Güvenilir ekipman keşfi, topluluk rehberliği ve ticaret deneyimi sunan dijital platform.', 'dogrulama', 1)`,
+      `CREATE TABLE IF NOT EXISTS entity_memberships (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        user_id BIGINT UNSIGNED NOT NULL,
+        role_key VARCHAR(64) NOT NULL,
+        title VARCHAR(160) NOT NULL DEFAULT '',
+        organ_key VARCHAR(64) NOT NULL DEFAULT '',
+        status ENUM('active','inactive','resigned') NOT NULL DEFAULT 'active',
+        joined_at VARCHAR(32) NOT NULL DEFAULT '',
+        ended_at VARCHAR(32) NOT NULL DEFAULT '',
+        permissions_json JSON NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_em_entity_user_role (entity_id, user_id, role_key),
+        KEY idx_em_user_status (user_id, status),
+        KEY idx_em_entity_role (entity_id, role_key),
+        CONSTRAINT fk_em_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_em_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_em_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS inter_entity_records (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        source_entity_id BIGINT UNSIGNED NOT NULL,
+        target_entity_id BIGINT UNSIGNED NOT NULL,
+        record_type ENUM('founding_support','donation','in_kind','service_agreement','joint_project','resource_sharing') NOT NULL DEFAULT 'founding_support',
+        title VARCHAR(255) NOT NULL,
+        description TEXT NULL,
+        amount DOUBLE NOT NULL DEFAULT 0,
+        currency VARCHAR(16) NOT NULL DEFAULT 'TRY',
+        record_date VARCHAR(32) NOT NULL DEFAULT '',
+        status ENUM('planned','approved','completed','cancelled') NOT NULL DEFAULT 'planned',
+        reference_no VARCHAR(80) NOT NULL DEFAULT '',
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_ier_src FOREIGN KEY (source_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_ier_tgt FOREIGN KEY (target_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_ier_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS parantez_founding_items (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        category ENUM('document','legal_review','official_filing','founder_prep','governance') NOT NULL DEFAULT 'document',
+        title VARCHAR(255) NOT NULL,
+        description TEXT NULL,
+        status ENUM('pending','in_progress','review','completed','blocked') NOT NULL DEFAULT 'pending',
+        owner_name VARCHAR(160) NOT NULL DEFAULT '',
+        due_date VARCHAR(32) NOT NULL DEFAULT '',
+        document_url VARCHAR(512) NOT NULL DEFAULT '',
+        legal_note TEXT NULL,
+        sort_order INT NOT NULL DEFAULT 10,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_pfi_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS parantez_members (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NULL,
+        full_name VARCHAR(160) NOT NULL,
+        email VARCHAR(190) NOT NULL DEFAULT '',
+        phone VARCHAR(40) NOT NULL DEFAULT '',
+        member_type ENUM('candidate','founding','active','resigned') NOT NULL DEFAULT 'candidate',
+        organ_role VARCHAR(120) NOT NULL DEFAULT '',
+        application_date VARCHAR(32) NOT NULL DEFAULT '',
+        decision_date VARCHAR(32) NOT NULL DEFAULT '',
+        decision_no VARCHAR(64) NOT NULL DEFAULT '',
+        notes TEXT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_pm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_pm_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS parantez_organs_meetings (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        organ_type ENUM('genel_kurul','yonetim_kurulu','denetim_kurulu','komisyon') NOT NULL DEFAULT 'yonetim_kurulu',
+        title VARCHAR(255) NOT NULL,
+        meeting_date VARCHAR(32) NOT NULL DEFAULT '',
+        status ENUM('planned','completed','cancelled') NOT NULL DEFAULT 'planned',
+        agenda_text TEXT NULL,
+        minutes_text TEXT NULL,
+        decisions_json JSON NULL,
+        attendees_json JSON NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_pom_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS parantez_bylaw_versions (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        version_label VARCHAR(64) NOT NULL,
+        status ENUM('draft','legal_review','approved','filed') NOT NULL DEFAULT 'draft',
+        summary TEXT NULL,
+        content_text LONGTEXT NULL,
+        legal_review_notes TEXT NULL,
+        document_url VARCHAR(512) NOT NULL DEFAULT '',
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_pbv_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS parantez_finances (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entry_type ENUM('income','expense','dues','donation','in_kind','founding_support') NOT NULL DEFAULT 'income',
+        category VARCHAR(120) NOT NULL DEFAULT '',
+        title VARCHAR(255) NOT NULL,
+        amount DOUBLE NOT NULL DEFAULT 0,
+        currency VARCHAR(16) NOT NULL DEFAULT 'TRY',
+        entry_date VARCHAR(32) NOT NULL DEFAULT '',
+        counterparty VARCHAR(190) NOT NULL DEFAULT '',
+        inter_entity_record_id BIGINT UNSIGNED NULL,
+        receipt_ref VARCHAR(120) NOT NULL DEFAULT '',
+        notes TEXT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_pf_ier FOREIGN KEY (inter_entity_record_id) REFERENCES inter_entity_records(id) ON DELETE SET NULL,
+        CONSTRAINT fk_pf_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS venture_canvas_blocks (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        block_key ENUM('key_partners','key_activities','key_resources','value_propositions','customer_relationships','channels','customer_segments','cost_structure','revenue_streams') NOT NULL,
+        cards_json JSON NULL,
+        updated_by BIGINT UNSIGNED NULL,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_vcb_entity_block (entity_id, block_key),
+        CONSTRAINT fk_vcb_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_vcb_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS venture_milestones (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        title VARCHAR(255) NOT NULL,
+        milestone_type ENUM('roadmap','partnership','meeting','risk','decision') NOT NULL DEFAULT 'roadmap',
+        status ENUM('planned','in_progress','completed','blocked') NOT NULL DEFAULT 'planned',
+        owner_name VARCHAR(160) NOT NULL DEFAULT '',
+        target_date VARCHAR(32) NOT NULL DEFAULT '',
+        details TEXT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_vm_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_vm_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS venture_investors (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        name VARCHAR(200) NOT NULL,
+        investor_type ENUM('angel','vc','grant','corporate','strategic') NOT NULL DEFAULT 'angel',
+        stage ENUM('research','contacted','meeting','due_diligence','committed','passed') NOT NULL DEFAULT 'research',
+        contact_info VARCHAR(255) NOT NULL DEFAULT '',
+        deck_url VARCHAR(512) NOT NULL DEFAULT '',
+        ticket_estimate VARCHAR(80) NOT NULL DEFAULT '',
+        notes TEXT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_vi_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_vi_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS venture_finances (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_id BIGINT UNSIGNED NOT NULL,
+        entry_type ENUM('revenue','expense','grant','investment','inter_entity') NOT NULL DEFAULT 'expense',
+        category VARCHAR(120) NOT NULL DEFAULT '',
+        title VARCHAR(255) NOT NULL,
+        amount DOUBLE NOT NULL DEFAULT 0,
+        currency VARCHAR(16) NOT NULL DEFAULT 'TRY',
+        entry_date VARCHAR(32) NOT NULL DEFAULT '',
+        notes TEXT NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_vf_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        CONSTRAINT fk_vf_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS legal_cases (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        legal_scope ENUM('parantez_legal','cmp_legal') NOT NULL,
+        entity_id BIGINT UNSIGNED NULL,
+        category ENUM('founding','bylaws','contract','partnership','artist_agreement','event_permit','ip_rights','compliance','general') NOT NULL DEFAULT 'general',
+        title VARCHAR(255) NOT NULL,
+        status ENUM('open','in_review','awaiting_info','approved','closed') NOT NULL DEFAULT 'open',
+        priority ENUM('low','normal','high','critical') NOT NULL DEFAULT 'normal',
+        counsel_notes TEXT NULL,
+        client_notes TEXT NULL,
+        document_url VARCHAR(512) NOT NULL DEFAULT '',
+        due_date VARCHAR(32) NOT NULL DEFAULT '',
+        assigned_user_id BIGINT UNSIGNED NULL,
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_legal_scope_status (legal_scope, status),
+        CONSTRAINT fk_lc_entity FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE SET NULL,
+        CONSTRAINT fk_lc_assigned FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_lc_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS executive_directives (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        raw_text TEXT NULL,
+        detected_kind ENUM('directive','task','note','idea','reminder','event','meeting','decision_proposal') NOT NULL DEFAULT 'directive',
+        title VARCHAR(255) NOT NULL,
+        entity_slug VARCHAR(64) NOT NULL DEFAULT 'cmp',
+        unit_id BIGINT UNSIGNED NULL,
+        target_user_id BIGINT UNSIGNED NULL,
+        related_person_name VARCHAR(160) NOT NULL DEFAULT '',
+        expected_output TEXT NULL,
+        priority ENUM('low','normal','high','critical') NOT NULL DEFAULT 'normal',
+        status ENUM('new','triaged','in_progress','delegated','escalated_to_founder','resolved') NOT NULL DEFAULT 'new',
+        sg_notes TEXT NULL,
+        founder_escalation_note TEXT NULL,
+        linked_task_id BIGINT UNSIGNED NULL,
+        follow_up_date VARCHAR(32) NOT NULL DEFAULT '',
+        ai_source VARCHAR(40) NOT NULL DEFAULT 'deterministic',
+        ai_confidence DOUBLE NOT NULL DEFAULT 0,
+        created_by BIGINT UNSIGNED NULL,
+        updated_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_exec_dir_status (status, priority),
+        CONSTRAINT fk_ed_unit FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ed_target FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ed_task FOREIGN KEY (linked_task_id) REFERENCES tasks(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ed_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ed_updated FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS quick_capture_items (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        item_kind ENUM('note','idea','reminder','decision_proposal') NOT NULL DEFAULT 'note',
+        title VARCHAR(255) NOT NULL,
+        body_text TEXT NULL,
+        entity_slug VARCHAR(64) NOT NULL DEFAULT 'cmp',
+        unit_id BIGINT UNSIGNED NULL,
+        due_date VARCHAR(32) NOT NULL DEFAULT '',
+        status ENUM('open','done','archived') NOT NULL DEFAULT 'open',
+        created_by BIGINT UNSIGNED NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_qci_unit FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_qci_created FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS mailbox_accounts (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        mailbox_email VARCHAR(190) NOT NULL,
+        display_name VARCHAR(160) NOT NULL DEFAULT '',
+        unit_id BIGINT UNSIGNED NULL,
+        owner_user_id BIGINT UNSIGNED NULL,
+        imap_host VARCHAR(190) NOT NULL DEFAULT '',
+        imap_port INT NOT NULL DEFAULT 993,
+        smtp_host VARCHAR(190) NOT NULL DEFAULT '',
+        smtp_port INT NOT NULL DEFAULT 465,
+        username VARCHAR(190) NOT NULL DEFAULT '',
+        password_encrypted TEXT NULL,
+        connection_status ENUM('unconfigured','configured','verified','error') NOT NULL DEFAULT 'unconfigured',
+        last_tested_at VARCHAR(40) NOT NULL DEFAULT '',
+        last_test_error TEXT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_ma_email (mailbox_email),
+        CONSTRAINT fk_ma_unit FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ma_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS mailbox_delegations (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        mailbox_email VARCHAR(190) NOT NULL,
+        delegate_user_id BIGINT UNSIGNED NOT NULL,
+        can_read TINYINT(1) NOT NULL DEFAULT 1,
+        can_draft TINYINT(1) NOT NULL DEFAULT 1,
+        can_send TINYINT(1) NOT NULL DEFAULT 0,
+        granted_by BIGINT UNSIGNED NULL,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_md_email_user (mailbox_email, delegate_user_id),
+        CONSTRAINT fk_md_delegate FOREIGN KEY (delegate_user_id) REFERENCES users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_md_granted FOREIGN KEY (granted_by) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `ALTER TABLE tasks ADD COLUMN estimated_hours DOUBLE NOT NULL DEFAULT 2`,
+      `ALTER TABLE comm_content_items ADD COLUMN target_audience VARCHAR(200) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN content_format VARCHAR(80) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN crew_json JSON NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN shoot_date VARCHAR(32) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN shoot_time VARCHAR(32) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN shoot_location VARCHAR(255) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN equipment_json JSON NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN script_text TEXT NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN drive_folder_url VARCHAR(512) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN versions_json JSON NULL`,
+      `ALTER TABLE comm_content_items ADD COLUMN publish_url VARCHAR(512) NOT NULL DEFAULT ''`,
+      `ALTER TABLE comm_content_items ADD COLUMN metrics_json JSON NULL`,
+      `ALTER TABLE events ADD COLUMN technical_rider_json JSON NULL`,
+      `ALTER TABLE events ADD COLUMN rider_share_token VARCHAR(96) NOT NULL DEFAULT ''`,
+    ],
+  },
 ];
 
 async function mysqlColumnExists(client: DbClient, tableName: string, columnName: string): Promise<boolean> {
@@ -1720,6 +2427,26 @@ async function mysqlColumnExists(client: DbClient, tableName: string, columnName
      FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
     [tableName, columnName],
+  );
+  return Number(row?.c || 0) > 0;
+}
+
+async function mysqlIndexExists(client: DbClient, tableName: string, indexName: string): Promise<boolean> {
+  const row = await client.get<{ c: number }>(
+    `SELECT COUNT(*) AS c
+     FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+    [tableName, indexName],
+  );
+  return Number(row?.c || 0) > 0;
+}
+
+async function mysqlConstraintExists(client: DbClient, tableName: string, constraintName: string): Promise<boolean> {
+  const row = await client.get<{ c: number }>(
+    `SELECT COUNT(*) AS c
+     FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?`,
+    [tableName, constraintName],
   );
   return Number(row?.c || 0) > 0;
 }
@@ -1751,6 +2478,27 @@ export async function runMysqlMigrations(client: DbClient): Promise<{ applied: s
       if (addColMatch) {
         const [, tableName, columnName] = addColMatch;
         if (await mysqlColumnExists(client, tableName, columnName)) {
+          continue;
+        }
+      }
+      const addIdxMatch = stmt.match(/^\s*ALTER\s+TABLE\s+`?(\w+)`?\s+ADD\s+(?:INDEX|KEY)\s+`?(\w+)`?/i);
+      if (addIdxMatch) {
+        const [, tableName, indexName] = addIdxMatch;
+        if (await mysqlIndexExists(client, tableName, indexName)) {
+          continue;
+        }
+      }
+      const dropIdxMatch = stmt.match(/^\s*ALTER\s+TABLE\s+`?(\w+)`?\s+DROP\s+(?:INDEX|KEY)\s+`?(\w+)`?/i);
+      if (dropIdxMatch) {
+        const [, tableName, indexName] = dropIdxMatch;
+        if (!(await mysqlIndexExists(client, tableName, indexName))) {
+          continue;
+        }
+      }
+      const addFkMatch = stmt.match(/^\s*ALTER\s+TABLE\s+`?(\w+)`?\s+ADD\s+CONSTRAINT\s+`?(\w+)`?/i);
+      if (addFkMatch) {
+        const [, tableName, constraintName] = addFkMatch;
+        if (await mysqlConstraintExists(client, tableName, constraintName)) {
           continue;
         }
       }

@@ -1,13 +1,19 @@
 import type { Router } from 'express';
 import type { AiPersonaKey } from '../../domain/types.ts';
 import { AI_PERSONA_LABELS } from '../../domain/types.ts';
-import { canAccessExecutiveBoard } from '../../domain/governance.ts';
+import { canAccessExecutiveBoard, isExecutiveBoardMember } from '../../domain/governance.ts';
 import {
   canAccessAnnouncement,
+  canAccessArtisticPipeline,
   canAccessCalendarEvent,
+  canAccessChannel,
   canAccessDocument,
+  canAccessMeeting,
+  canAccessResolution,
   canAccessTask,
+  canAccessUnitMailbox,
   canAccessUnitWorkspace,
+  canManageSystemAdministration,
   canManageUsers,
   canPublishAnnouncement,
   canUploadDocument,
@@ -18,7 +24,11 @@ import { dbClient, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql } from '../database/client.ts';
 import { safeJsonParse } from '../security.ts';
 import { resolveConfinedFilePath, saveBase64File } from '../storage/fileStore.ts';
-import { getAiProviderStatus, runInstitutionalAssistant } from '../ai/orchestrator.ts';
+import {
+  buildQuickInstitutionalBriefAsync,
+  getAiProviderStatus,
+  runInstitutionalAssistant,
+} from '../ai/orchestrator.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { createAsyncRouter } from '../middleware/asyncRouter.ts';
 
@@ -51,7 +61,7 @@ export function createSharedRouter(): Router {
     const probe = await dbClient.healthCheck();
     res.status(probe.ok ? 200 : 503).json({
       status: probe.ok ? 'ok' : 'degraded',
-      version: '2.7.0',
+      version: '4.0.0',
       timezone: 'Europe/Istanbul',
       database: {
         dialect: dbClient.dialect,
@@ -649,14 +659,14 @@ export function createSharedRouter(): Router {
   });
 
   const getAuditHandler = async (req: AuthedRequest, res: any) => {
-    const isExec = canAccessExecutiveBoard(req.user!);
+    const isSysAdmin = canManageSystemAdministration(req.authz!);
     const isUserMgr = canManageUsers(req.authz!);
-    if (!isExec && !isUserMgr) {
+    if (!isSysAdmin && !isUserMgr) {
       return res.status(403).json({
-        error: 'Denetim kayıtları yalnızca Genel Sanat Yönetmeni, Genel Sekreter ve İnsan Kaynakları yetkilileri tarafından görüntülenebilir.',
+        error: 'Denetim kayıtları yalnızca sistem yöneticileri ve İnsan Kaynakları Birim Koordinatörü tarafından görüntülenebilir.',
       });
     }
-    const rows = isExec
+    const rows = isSysAdmin
       ? await dbClient.query<any>(
           `SELECT id, actor_id AS actorId, actor_name AS actorName, action,
                   target_type AS targetType, target_id AS targetId, details_json AS detailsJson, created_at AS createdAt
@@ -675,7 +685,7 @@ export function createSharedRouter(): Router {
         );
 
     res.json({
-      scopedToHr: !isExec,
+      scopedToHr: !isSysAdmin,
       logs: rows.map((r) => ({ ...r, details: safeJsonParse<Record<string, unknown>>(r.detailsJson, {}) })),
     });
   };
@@ -683,53 +693,183 @@ export function createSharedRouter(): Router {
   router.get('/audit', requireAuth, getAuditHandler);
 
   // ============================================================================
-  // GLOBAL SEARCH (strictly permission-filtered across all types)
+  // GLOBAL UNIVERSAL INSTITUTIONAL SEARCH (Stage 10A — Full RBAC across all domains)
   // ============================================================================
   router.get('/search', requireAuth, async (req: AuthedRequest, res) => {
     const authz = req.authz!;
+    const role = authz.actor.globalRole;
+    if (role === 'external_collaborator') {
+      return res.status(403).json({ error: 'Dış sanatçı hesapları kurum içi genel aramaya erişemez.' });
+    }
     const q = String(req.query.q || '').trim();
-    if (q.length < 2) return res.json({ results: [] });
+    if (q.length < 2) return res.json({ results: [], countsByType: {} });
     const like = `%${q}%`;
-    const canSeeCrm =
-      isExecutive(req.user!) || authz.snapshot.activeCoordinators.some((c) => c.userId === req.user!.id);
 
-    const [rawTasks, rawUnits, rawDocs, rawAnns, projects, events, rawKb, crmContacts] = await Promise.all([
-      dbClient.query<any>(
-        `SELECT id, code, title, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId, is_cross_unit AS isCrossUnit
-         FROM tasks WHERE title LIKE ? OR code LIKE ? OR project_name LIKE ? LIMIT 20`,
-        [like, like, like],
-      ),
-      dbClient.query<{ id: number; slug: string; name: string }>(
-        'SELECT id, slug, name FROM units WHERE (name LIKE ? OR description LIKE ?) AND is_active = 1 LIMIT 8',
-        [like, like],
-      ),
-      dbClient.query<any>(
-        'SELECT id, title, category, access_level AS accessLevel, unit_id AS unitId, uploaded_by AS uploadedBy FROM documents WHERE title LIKE ? OR summary LIKE ? LIMIT 20',
-        [like, like],
-      ),
-      dbClient.query<any>(
-        'SELECT id, title, audience_type AS audienceType, unit_id AS unitId FROM announcements WHERE title LIKE ? OR body LIKE ? LIMIT 15',
-        [like, like],
-      ),
-      dbClient.query<{ id: number; code: string; title: string }>(
-        'SELECT id, code, title FROM projects WHERE title LIKE ? OR code LIKE ? LIMIT 5',
-        [like, like],
-      ),
-      dbClient.query<{ id: number; title: string; venue: string }>(
-        'SELECT id, title, venue FROM events WHERE title LIKE ? OR venue LIKE ? LIMIT 5',
-        [like, like],
-      ),
-      dbClient.query<any>(
-        `SELECT id, title, category, scope, unit_id AS unitId
-         FROM knowledge_articles
-         WHERE title LIKE ? OR content_md LIKE ? OR tags_json LIKE ?
-         LIMIT 12`,
-        [like, like, like],
-      ),
-      canSeeCrm
-        ? dbClient.query<{ id: number; contactPerson: string; organizationName: string }>(
-            'SELECT id, contact_person AS contactPerson, organization_name AS organizationName FROM crm_contacts WHERE contact_person LIKE ? OR organization_name LIKE ? LIMIT 5',
+    const rawTypes = String(req.query.types || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const typeFilter = rawTypes.length > 0 ? new Set(rawTypes) : null;
+    const includeType = (t: string) => !typeFilter || typeFilter.has(t);
+
+    const isAdvisory = role === 'advisory_board';
+    const isExecUser = isExecutive(req.user!);
+    const isCoord = authz.snapshot.activeCoordinators.some((c) => c.userId === req.user!.id);
+    const canSeeCrm = !isAdvisory && (isExecUser || isCoord);
+    const canSeeBoard = !isAdvisory && isExecutiveBoardMember(authz.actor, authz.snapshot);
+    const canSeeProductions = !isAdvisory && canAccessArtisticPipeline(authz);
+
+    const [
+      rawTasks,
+      rawUnits,
+      rawDocs,
+      rawAnns,
+      rawProjects,
+      rawEvents,
+      rawKb,
+      crmContacts,
+      rawMeetings,
+      rawResolutions,
+      rawComms,
+      rawMails,
+      rawChannels,
+      rawProductions,
+      rawRepertoire,
+      rawOpenCalls,
+      rawJourney,
+    ] = await Promise.all([
+      !isAdvisory && includeType('task')
+        ? dbClient.query<any>(
+            `SELECT id, code, title, status, priority, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId, is_cross_unit AS isCrossUnit
+             FROM tasks WHERE title LIKE ? OR code LIKE ? OR project_name LIKE ? OR description LIKE ? LIMIT 25`,
+            [like, like, like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('unit')
+        ? dbClient.query<{ id: number; slug: string; name: string }>(
+            'SELECT id, slug, name FROM units WHERE (name LIKE ? OR description LIKE ?) AND is_active = 1 LIMIT 8',
             [like, like],
+          )
+        : Promise.resolve([]),
+      includeType('document')
+        ? dbClient.query<any>(
+            'SELECT id, title, category, access_level AS accessLevel, unit_id AS unitId, uploaded_by AS uploadedBy FROM documents WHERE title LIKE ? OR summary LIKE ? LIMIT 20',
+            [like, like],
+          )
+        : Promise.resolve([]),
+      includeType('announcement')
+        ? dbClient.query<any>(
+            'SELECT id, title, audience_type AS audienceType, unit_id AS unitId FROM announcements WHERE title LIKE ? OR body LIKE ? LIMIT 15',
+            [like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('project')
+        ? dbClient.query<{ id: number; code: string; title: string; status: string; unitId: number | null }>(
+            'SELECT id, code, title, status, unit_id AS unitId FROM projects WHERE title LIKE ? OR code LIKE ? OR summary LIKE ? LIMIT 12',
+            [like, like, like],
+          )
+        : Promise.resolve([]),
+      includeType('event')
+        ? dbClient.query<{ id: number; title: string; venue: string; eventDate: string; status: string; unitId: number | null }>(
+            'SELECT id, title, venue, event_date AS eventDate, status, unit_id AS unitId FROM events WHERE title LIKE ? OR venue LIKE ? LIMIT 12',
+            [like, like],
+          )
+        : Promise.resolve([]),
+      includeType('knowledge')
+        ? dbClient.query<any>(
+            `SELECT id, title, category, scope, unit_id AS unitId, author_id AS authorId
+             FROM knowledge_articles
+             WHERE title LIKE ? OR content_md LIKE ? OR tags_json LIKE ?
+             LIMIT 15`,
+            [like, like, like],
+          )
+        : Promise.resolve([]),
+      canSeeCrm && includeType('relation')
+        ? dbClient.query<{ id: number; contactPerson: string; organizationName: string }>(
+            'SELECT id, contact_person AS contactPerson, organization_name AS organizationName FROM crm_contacts WHERE contact_person LIKE ? OR organization_name LIKE ? LIMIT 6',
+            [like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('meeting')
+        ? dbClient.query<any>(
+            `SELECT id, title, meeting_type AS meetingType, unit_id AS unitId, scheduled_at AS scheduledAt, created_by AS createdBy
+             FROM board_meetings
+             WHERE title LIKE ? OR minutes_text LIKE ? OR decisions_summary LIKE ?
+             ORDER BY scheduled_at DESC LIMIT 15`,
+            [like, like, like],
+          )
+        : Promise.resolve([]),
+      canSeeBoard && includeType('resolution')
+        ? dbClient.query<any>(
+            `SELECT id, ref_code AS resolutionNo, decision_text AS title, status, execution_status AS executionStatus,
+                    responsible_unit_id AS responsibleUnitId, responsible_user_id AS responsibleUserId
+             FROM board_resolutions
+             WHERE ref_code LIKE ? OR decision_text LIKE ?
+             ORDER BY id DESC LIMIT 12`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('communication')
+        ? dbClient.query<any>(
+            `SELECT id, unit_id AS unitId, title, channel, stage
+             FROM comm_content_items
+             WHERE title LIKE ? OR copy_text LIKE ? OR campaign_name LIKE ?
+             ORDER BY id DESC LIMIT 12`,
+            [like, like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('communication')
+        ? dbClient.query<any>(
+            `SELECT id, unit_id AS unitId, subject, from_address AS fromAddress, folder
+             FROM mail_messages
+             WHERE subject LIKE ? OR body_text LIKE ?
+             ORDER BY id DESC LIMIT 10`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      !isAdvisory && includeType('communication')
+        ? dbClient.query<any>(
+            `SELECT id, slug, name, channel_type AS channelType, unit_id AS unitId, production_id AS productionId
+             FROM chat_channels
+             WHERE is_archived = 0 AND (name LIKE ? OR description LIKE ?)
+             LIMIT 8`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      canSeeProductions && includeType('production')
+        ? dbClient.query<any>(
+            `SELECT id, title, season_tag AS seasonTag, stage_key AS stageKey
+             FROM production_lifecycle_items
+             WHERE title LIKE ? OR notes LIKE ?
+             ORDER BY id DESC LIMIT 8`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      canSeeProductions && includeType('production')
+        ? dbClient.query<any>(
+            `SELECT id, work_title AS workTitle, composer_name AS composerName, review_status AS reviewStatus
+             FROM artistic_repertoire
+             WHERE work_title LIKE ? OR composer_name LIKE ?
+             ORDER BY id DESC LIMIT 8`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      canSeeProductions && includeType('production')
+        ? dbClient.query<any>(
+            `SELECT id, title, category, status
+             FROM artistic_open_calls
+             WHERE title LIKE ? OR summary LIKE ?
+             ORDER BY id DESC LIMIT 6`,
+            [like, like],
+          )
+        : Promise.resolve([]),
+      includeType('journey')
+        ? dbClient.query<any>(
+            `SELECT id, event_date AS eventDate, title, category, visibility
+             FROM cmp_journey_events
+             WHERE is_archived = 0 AND (title LIKE ? OR short_summary LIKE ? OR detailed_description LIKE ?)
+             ORDER BY event_date DESC LIMIT 10`,
+            [like, like, like],
           )
         : Promise.resolve([]),
     ]);
@@ -746,6 +886,33 @@ export function createSharedRouter(): Router {
       .slice(0, 8);
 
     const units = rawUnits.filter((u) => canAccessUnitWorkspace(authz, Number(u.id)));
+
+    const projects = rawProjects
+      .filter((p) => isExecUser || !p.unitId || canAccessUnitWorkspace(authz, Number(p.unitId)))
+      .slice(0, 6);
+
+    const events = rawEvents
+      .filter((e) => !isAdvisory || e.status !== 'draft')
+      .slice(0, 6);
+
+    const meetings = rawMeetings
+      .filter((m) =>
+        canAccessMeeting(authz, {
+          meetingType: m.meetingType || 'unit',
+          unitId: m.unitId !== null ? Number(m.unitId) : null,
+          createdBy: Number(m.createdBy || 0),
+        }),
+      )
+      .slice(0, 6);
+
+    const resolutions = rawResolutions
+      .filter((r) =>
+        canAccessResolution(authz, {
+          responsibleUnitId: r.responsibleUnitId !== null ? Number(r.responsibleUnitId) : null,
+          responsibleUserId: r.responsibleUserId !== null ? Number(r.responsibleUserId) : null,
+        }),
+      )
+      .slice(0, 6);
 
     const documents = rawDocs
       .filter((d) =>
@@ -767,31 +934,171 @@ export function createSharedRouter(): Router {
       .slice(0, 5);
 
     const knowledge = rawKb
-      .filter((kb) => {
-        if (kb.scope === 'organization') return true;
-        if (kb.scope === 'executive') return isExecutive(req.user!);
-        if (kb.scope === 'unit' && kb.unitId) return canAccessUnitWorkspace(authz, Number(kb.unitId));
+      .filter((kb) =>
+        canAccessDocument(authz, {
+          accessLevel: kb.scope,
+          unitId: kb.unitId !== null ? Number(kb.unitId) : null,
+          uploadedBy: Number(kb.authorId || 0),
+        }),
+      )
+      .slice(0, 6);
+
+    const commsItems = rawComms
+      .filter((c) => isExecUser || canAccessUnitWorkspace(authz, Number(c.unitId)))
+      .slice(0, 5);
+
+    const mailItems = rawMails
+      .filter((m) => canAccessUnitMailbox(authz, m.unitId !== null ? Number(m.unitId) : null))
+      .slice(0, 5);
+
+    const channels = rawChannels
+      .filter((ch) =>
+        canAccessChannel(authz, {
+          channelType: ch.channelType,
+          unitId: ch.unitId !== null ? Number(ch.unitId) : null,
+          productionId: ch.productionId !== null ? Number(ch.productionId) : null,
+        }),
+      )
+      .slice(0, 4);
+
+    const journeyItems = rawJourney
+      .filter((j) => {
+        if (j.visibility === 'public_all') return true;
+        if (j.visibility === 'internal_all') return !isAdvisory;
+        if (j.visibility === 'board_and_coordinators') return canSeeBoard || isCoord;
+        if (j.visibility === 'executives_only') return isExecUser;
         return false;
       })
       .slice(0, 6);
 
-    res.json({
-      results: [
-        ...tasks.map((t) => ({ type: 'task', id: Number(t.id), title: `${t.code} · ${t.title}`, path: '/tasks' })),
-        ...units.map((u) => ({ type: 'unit', id: Number(u.id), title: u.name, path: `/units/${u.slug}` })),
-        ...projects.map((p) => ({ type: 'project', id: Number(p.id), title: `${p.code} · ${p.title}`, path: '/projects' })),
-        ...events.map((e) => ({ type: 'event', id: Number(e.id), title: `${e.title} (${e.venue})`, path: '/events' })),
-        ...knowledge.map((k) => ({ type: 'knowledge', id: Number(k.id), title: `${k.title} (${k.category})`, path: '/knowledge' })),
-        ...crmContacts.map((c) => ({
-          type: 'relation',
-          id: Number(c.id),
-          title: `${c.organizationName}${c.contactPerson ? ` · ${c.contactPerson}` : ''}`,
-          path: '/relations',
-        })),
-        ...documents.map((d) => ({ type: 'document', id: Number(d.id), title: `${d.title} (${d.category})`, path: '/documents' })),
-        ...announcements.map((a) => ({ type: 'announcement', id: Number(a.id), title: a.title, path: '/announcements' })),
-      ],
-    });
+    const results = [
+      ...tasks.map((t) => ({
+        type: 'task',
+        id: Number(t.id),
+        title: `${t.code} · ${t.title}`,
+        subtitle: `Görev · ${t.status}`,
+        path: '/tasks',
+      })),
+      ...projects.map((p) => ({
+        type: 'project',
+        id: Number(p.id),
+        title: `${p.code} · ${p.title}`,
+        subtitle: `Proje · ${p.status}`,
+        path: '/projects',
+      })),
+      ...events.map((e) => ({
+        type: 'event',
+        id: Number(e.id),
+        title: e.venue ? `${e.title} (${e.venue})` : e.title,
+        subtitle: `Etkinlik · ${e.eventDate || ''}`,
+        path: '/events',
+      })),
+      ...meetings.map((m) => ({
+        type: 'meeting',
+        id: Number(m.id),
+        title: m.title,
+        subtitle: `Toplantı · ${String(m.scheduledAt || '').slice(0, 10)}`,
+        path: m.meetingType === 'executive_board' ? '/secretariat' : '/calendar',
+      })),
+      ...resolutions.map((r) => ({
+        type: 'resolution',
+        id: Number(r.id),
+        title: `${r.resolutionNo} · ${r.title}`,
+        subtitle: `Yürütme Kararı · ${r.status}`,
+        path: '/secretariat',
+      })),
+      ...documents.map((d) => ({
+        type: 'document',
+        id: Number(d.id),
+        title: `${d.title} (${d.category})`,
+        subtitle: 'Kurumsal Belge',
+        path: '/documents',
+      })),
+      ...announcements.map((a) => ({
+        type: 'announcement',
+        id: Number(a.id),
+        title: a.title,
+        subtitle: 'Resmi Duyuru',
+        path: '/announcements',
+      })),
+      ...commsItems.map((c) => ({
+        type: 'communication',
+        id: Number(c.id),
+        title: `${c.title} (${c.channel})`,
+        subtitle: `İletişim İçeriği · ${c.stage}`,
+        path: '/units/kurumsal-iletisim',
+      })),
+      ...mailItems.map((m) => ({
+        type: 'communication',
+        id: Number(m.id) + 100000,
+        title: m.subject,
+        subtitle: `E-posta · ${m.fromAddress}`,
+        path: '/mail',
+      })),
+      ...channels.map((ch) => ({
+        type: 'communication',
+        id: Number(ch.id) + 200000,
+        title: `#${ch.slug} · ${ch.name}`,
+        subtitle: 'ÇMP Connect Kanalı',
+        path: '/connect',
+      })),
+      ...rawProductions.map((p) => ({
+        type: 'production',
+        id: Number(p.id),
+        title: `${p.title} (${p.seasonTag})`,
+        subtitle: `Prodüksiyon · ${p.stageKey}`,
+        path: '/enterprise',
+      })),
+      ...rawRepertoire.map((r) => ({
+        type: 'production',
+        id: Number(r.id) + 100000,
+        title: `${r.workTitle} — ${r.composerName}`,
+        subtitle: `Repertuvar · ${r.reviewStatus}`,
+        path: '/ensemble',
+      })),
+      ...rawOpenCalls.map((oc) => ({
+        type: 'production',
+        id: Number(oc.id) + 200000,
+        title: oc.title,
+        subtitle: `Açık Çağrı · ${oc.status}`,
+        path: '/enterprise',
+      })),
+      ...journeyItems.map((j) => ({
+        type: 'journey',
+        id: Number(j.id),
+        title: `${j.eventDate} · ${j.title}`,
+        subtitle: "CMP'nin Yolculuğu",
+        path: '/journey',
+      })),
+      ...knowledge.map((k) => ({
+        type: 'knowledge',
+        id: Number(k.id),
+        title: `${k.title} (${k.category})`,
+        subtitle: 'Bilgi Bankası',
+        path: '/knowledge',
+      })),
+      ...units.map((u) => ({
+        type: 'unit',
+        id: Number(u.id),
+        title: u.name,
+        subtitle: 'Koordinatörlük',
+        path: `/units/${u.slug}`,
+      })),
+      ...crmContacts.map((c) => ({
+        type: 'relation',
+        id: Number(c.id),
+        title: `${c.organizationName}${c.contactPerson ? ` · ${c.contactPerson}` : ''}`,
+        subtitle: 'Paydaş (CRM)',
+        path: '/relations',
+      })),
+    ];
+
+    const countsByType: Record<string, number> = {};
+    for (const r of results) {
+      countsByType[r.type] = (countsByType[r.type] || 0) + 1;
+    }
+
+    res.json({ results, countsByType });
   });
 
   // ============================================================================
@@ -805,6 +1112,14 @@ export function createSharedRouter(): Router {
         ...meta,
       })),
     });
+  });
+
+  router.get('/ai/quick-brief', requireAuth, async (req: AuthedRequest, res) => {
+    const brief = await buildQuickInstitutionalBriefAsync(req.authz!);
+    await writeAuditLogAsync(req.user!, 'ai_quick_brief_viewed', 'ai_orchestrator', 'quick_brief', {
+      sectionCount: brief.sections.length,
+    });
+    res.json(brief);
   });
 
   router.post('/ai/assist', requireAuth, async (req: AuthedRequest, res) => {

@@ -20,6 +20,13 @@ import { DEFAULT_RESPONSIBLE_PERMISSIONS, type GlobalRole } from '../src/domain/
 
 const TEST_PASSWORD = process.env.CMP_TEST_ACCOUNT_PASSWORD || 'CmpTest2026!';
 
+interface EntityMembershipSpec {
+  entitySlug: 'cmp' | 'parantez' | 'sanatsahnede' | 'oyunekipman';
+  roleKey: string;
+  title: string;
+  organKey?: string | null;
+}
+
 interface SeedAccountSpec {
   email: string;
   fullName: string;
@@ -27,11 +34,18 @@ interface SeedAccountSpec {
   title: string;
   unitSlug?: string;
   office?: 'coordinator' | 'responsible' | 'member';
+  appointedExecutiveBoardSeat?: string;
+  entityMemberships?: EntityMembershipSpec[];
   skills?: string[];
 }
 
+const PROTECTED_REAL_EMAILS = new Set([
+  'efe@cagdasmuzik.com',
+  'efeozkaniletisim@gmail.com',
+]);
+
 const ACCOUNTS: SeedAccountSpec[] = [
-  // 1. Üst Yönetim (Executive)
+  // 1. Üst Yönetim ve Kurullar (Executive & Boards)
   {
     email: 'test.gsy@cagdasmuzik.com',
     fullName: 'Test Genel Sanat Yönetmeni',
@@ -44,7 +58,34 @@ const ACCOUNTS: SeedAccountSpec[] = [
     fullName: 'Test Genel Sekreter',
     globalRole: 'secretary_general',
     title: 'Genel Sekreter (Test Hesabı)',
+    entityMemberships: [
+      {
+        entitySlug: 'sanatsahnede',
+        roleKey: 'operations',
+        title: 'SanatSahnede Operasyon Sorumlusu (Geri Alınabilir Üyelik)',
+      },
+      {
+        entitySlug: 'oyunekipman',
+        roleKey: 'operations',
+        title: 'OyunEkipman.com Operasyon Sorumlusu (Geri Alınabilir Üyelik)',
+      },
+    ],
     skills: ['Yürütme Kurulu', 'Sekreterya', 'Hukuk & Uyum'],
+  },
+  {
+    email: 'test.yk.uye@cagdasmuzik.com',
+    fullName: 'Test Yürütme Kurulu Üyesi',
+    globalRole: 'member',
+    title: 'Atanmış Yürütme Kurulu Üyesi (Test)',
+    appointedExecutiveBoardSeat: 'Atanmış Yürütme Kurulu Üyesi',
+    skills: ['Kurumsal Yönetişim', 'Strateji', 'Karar Alma'],
+  },
+  {
+    email: 'test.danisma@cagdasmuzik.com',
+    fullName: 'Test Danışma Kurulu Üyesi',
+    globalRole: 'advisory_board',
+    title: 'Danışma & Sanat Kurulu Üyesi (Test)',
+    skills: ['Sanatsal Danışmanlık', 'Kürasyon'],
   },
 
   // 2. Birim Koordinatörleri (Her 5 aktif koordinatörlük için tekil koordinatör)
@@ -188,20 +229,77 @@ const ACCOUNTS: SeedAccountSpec[] = [
     skills: ['Araştırma'],
   },
 
-  // 5. Müzisyen (Ensemble Consensus), Danışma Kurulu ve Dış Sanatçı
+  // 5. Çoklu Yapı, Girişimler ve İzole Hukuk Danışmanları (v4.0 / v4.1)
+  {
+    email: 'test.parantez@cagdasmuzik.com',
+    fullName: 'Test Parantez Derneği Yöneticisi',
+    globalRole: 'external_collaborator',
+    title: 'Parantez Derneği Kurucu / Yönetim Kurulu Üyesi (Test)',
+    entityMemberships: [
+      {
+        entitySlug: 'parantez',
+        roleKey: 'board_member',
+        title: 'Yönetim Kurulu Üyesi',
+        organKey: 'yonetim_kurulu',
+      },
+    ],
+    skills: ['Dernek Yönetişimi', 'Tüzük & Uyum'],
+  },
+  {
+    email: 'test.girisim@cagdasmuzik.com',
+    fullName: 'Test Girişim Lideri',
+    globalRole: 'external_collaborator',
+    title: 'SanatSahnede & OyunEkipman.com Girişim Lideri (Test)',
+    entityMemberships: [
+      {
+        entitySlug: 'sanatsahnede',
+        roleKey: 'lead',
+        title: 'SanatSahnede Girişim Lideri',
+      },
+      {
+        entitySlug: 'oyunekipman',
+        roleKey: 'lead',
+        title: 'OyunEkipman.com Girişim Lideri',
+      },
+    ],
+    skills: ['İş Modeli (BMC)', 'Ürün Stratejisi', 'Girişim Operasyonu'],
+  },
+  {
+    email: 'test.hukuk.parantez@cagdasmuzik.com',
+    fullName: 'Test Parantez Hukuk Danışmanı',
+    globalRole: 'external_collaborator',
+    title: 'Parantez Derneği Hukuk Danışmanı (İzole Test)',
+    entityMemberships: [
+      {
+        entitySlug: 'parantez',
+        roleKey: 'legal_counsel_parantez',
+        title: 'Parantez Derneği Hukuk Danışmanı',
+      },
+    ],
+    skills: ['Dernekler Hukuku', 'Tüzük İncelemesi'],
+  },
+  {
+    email: 'test.hukuk.cmp@cagdasmuzik.com',
+    fullName: 'Test CMP Hukuk Danışmanı',
+    globalRole: 'external_collaborator',
+    title: 'CMP Kurumsal Hukuk Danışmanı (İzole Test)',
+    entityMemberships: [
+      {
+        entitySlug: 'cmp',
+        roleKey: 'legal_counsel_cmp',
+        title: 'CMP Hukuk Danışmanı',
+      },
+    ],
+    skills: ['Telif & Sözleşme Hukuku', 'KVKK'],
+  },
+
+  // 6. Müzisyen (Ensemble Consensus) ve Dış Sanatçı
   {
     email: 'test.muzisyen@cagdasmuzik.com',
     fullName: 'Test Müzisyen (Keman I)',
     globalRole: 'ensemble_only',
     title: 'Ensemble Consensus İcracısı — Keman I (Test)',
     skills: ['Keman', 'Çağdaş Oda Müziği'],
-  },
-  {
-    email: 'test.danisma@cagdasmuzik.com',
-    fullName: 'Test Danışma Kurulu Üyesi',
-    globalRole: 'advisory_board',
-    title: 'Danışma & Sanat Kurulu Üyesi (Test)',
-    skills: ['Sanatsal Danışmanlık', 'Kürasyon'],
   },
   {
     email: 'test.sanatci@cagdasmuzik.com',
@@ -225,8 +323,13 @@ async function run() {
   );
   const unitBySlug = new Map(unitRows.map((u) => [u.slug, { id: Number(u.id), name: u.name }]));
 
+  const entityRows = await dbClient.query<{ id: number; slug: string; name: string }>(
+    'SELECT id, slug, name FROM entities',
+  );
+  const entityBySlug = new Map(entityRows.map((e) => [e.slug, { id: Number(e.id), name: e.name }]));
+
   const passwordHash = hashPassword(TEST_PASSWORD);
-  const createdOrUpdated: Array<{ email: string; id: number; role: string; unit: string }> = [];
+  const createdOrUpdated: Array<{ email: string; id: number; role: string; scope: string }> = [];
 
   // Determine actor ID for office assignment metadata (prefer user #1 if present)
   const adminRow = await dbClient.get<{ id: number }>(
@@ -236,8 +339,8 @@ async function run() {
 
   for (const spec of ACCOUNTS) {
     const email = spec.email.toLowerCase();
-    // Safety guard: never touch real founder account
-    if (email === 'efe@cagdasmuzik.com') continue;
+    // Safety guard: never touch real founder accounts
+    if (PROTECTED_REAL_EMAILS.has(email)) continue;
 
     let userId = 0;
     const existing = await dbClient.get<{ id: number }>('SELECT id FROM users WHERE email = ?', [email]);
@@ -263,11 +366,11 @@ async function run() {
     }
 
     // Assign unit membership and office if specified
-    let unitLabel = '—';
+    const scopes: string[] = [];
     if (spec.unitSlug) {
       const unit = unitBySlug.get(spec.unitSlug);
       if (unit) {
-        unitLabel = unit.name;
+        scopes.push(unit.name);
         const existingMem = await dbClient.get<{ id: number }>(
           'SELECT id FROM unit_memberships WHERE unit_id = ? AND user_id = ?',
           [unit.id, userId],
@@ -318,7 +421,67 @@ async function run() {
       }
     }
 
-    createdOrUpdated.push({ email, id: userId, role: spec.office || spec.globalRole, unit: unitLabel });
+    // Assign appointed Executive Board seat if specified
+    if (spec.appointedExecutiveBoardSeat) {
+      scopes.push('Yürütme Kurulu (Atanmış)');
+      const existingEb = await dbClient.get<{ id: number }>(
+        'SELECT id FROM executive_board_members WHERE user_id = ?',
+        [userId],
+      );
+      if (existingEb) {
+        await dbClient.run(
+          `UPDATE executive_board_members
+           SET membership_type = 'appointed', seat_title = ?, is_active = 1, appointed_by = ?, removed_by = NULL, removed_at = NULL
+           WHERE id = ?`,
+          [spec.appointedExecutiveBoardSeat, actorId, Number(existingEb.id)],
+        );
+      } else {
+        await dbClient.run(
+          `INSERT INTO executive_board_members (user_id, membership_type, seat_title, is_active, appointed_by, notes)
+           VALUES (?, 'appointed', ?, 1, ?, 'Dev/QA test hesabı ataması')`,
+          [userId, spec.appointedExecutiveBoardSeat, actorId],
+        );
+      }
+    }
+
+    // Assign multi-entity memberships (Parantez, Ventures, Legal Counsel, SG Venture Access)
+    if (spec.entityMemberships?.length) {
+      for (const em of spec.entityMemberships) {
+        const entity = entityBySlug.get(em.entitySlug);
+        if (!entity) continue;
+        scopes.push(`${entity.name} (${em.roleKey})`);
+        const existingEm = await dbClient.get<{ id: number }>(
+          'SELECT id FROM entity_memberships WHERE entity_id = ? AND user_id = ? AND role_key = ?',
+          [entity.id, userId, em.roleKey],
+        );
+        if (existingEm) {
+          await dbClient.run(
+            `UPDATE entity_memberships
+             SET title = ?, organ_key = ?, status = 'active', ended_at = NULL, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [em.title, em.organKey || '', Number(existingEm.id)],
+          );
+        } else {
+          await dbClient.run(
+            `INSERT INTO entity_memberships (entity_id, user_id, role_key, title, organ_key, status, created_by)
+             VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+            [entity.id, userId, em.roleKey, em.title, em.organKey || '', actorId],
+          );
+        }
+      }
+    }
+
+    const roleLabel =
+      spec.office ||
+      (spec.appointedExecutiveBoardSeat ? 'appointed_eb' : '') ||
+      (spec.entityMemberships?.[0]?.roleKey ?? spec.globalRole);
+
+    createdOrUpdated.push({
+      email,
+      id: userId,
+      role: roleLabel,
+      scope: scopes.length ? scopes.join(', ') : '—',
+    });
   }
 
   // Provision a sample Ensemble Production + Part Assignment for test.muzisyen@cagdasmuzik.com
@@ -411,7 +574,7 @@ async function run() {
 
   console.log(`\n✅ ${createdOrUpdated.length} rol/yetki test hesabı hazırlandı (Parola: ${TEST_PASSWORD}):`);
   for (const row of createdOrUpdated) {
-    console.log(`  - #${row.id} | ${row.email.padEnd(42)} | ${row.role.padEnd(25)} | ${row.unit}`);
+    console.log(`  - #${row.id} | ${row.email.padEnd(38)} | ${row.role.padEnd(24)} | ${row.scope}`);
   }
   process.exit(0);
 }

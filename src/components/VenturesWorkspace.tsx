@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Trash2, Rocket, LayoutGrid, Milestone, Briefcase, Wallet, X } from 'lucide-react';
+import { Plus, Trash2, Rocket, LayoutGrid, Milestone, Briefcase, Wallet, Users, CheckSquare, Edit3, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 
 interface VentureEntityLite {
@@ -10,6 +10,15 @@ interface VentureEntityLite {
   stage: string;
   description?: string;
 }
+
+const VENTURE_ROLE_LABELS: Record<string, string> = {
+  founder: 'Kurucu',
+  lead: 'Girişim Lideri',
+  operations: 'Operasyon Sorumlusu',
+  project: 'Proje Yöneticisi',
+  finance: 'Mali Sorumlu',
+  member: 'Ekip Üyesi',
+};
 
 const BMC_BLOCKS: { key: string; label: string; hint: string; span?: string }[] = [
   { key: 'key_partners', label: 'Kilit Ortaklar', hint: 'Stratejik partnerler, kurumlar, tedarikçiler' },
@@ -28,15 +37,35 @@ export function VenturesWorkspace({ initialSlug }: { initialSlug?: string }) {
   const [canCreate, setCanCreate] = useState(false);
   const [activeSlug, setActiveSlug] = useState<string>(initialSlug || 'sanatsahnede');
   const [detail, setDetail] = useState<any>(null);
-  const [tab, setTab] = useState<'canvas' | 'roadmap' | 'investors' | 'finances'>('canvas');
+  const [ventureTasks, setVentureTasks] = useState<any[]>([]);
+  const [directoryUsers, setDirectoryUsers] = useState<{ id: number; fullName: string; email: string }[]>([]);
+  const [tab, setTab] = useState<'canvas' | 'tasks' | 'team' | 'roadmap' | 'investors' | 'finances'>('canvas');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Create new venture form
   const [showNewForm, setShowNewForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newStage, setNewStage] = useState('fikir');
   const [newVision, setNewVision] = useState('');
+
+  // Edit venture profile
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editStage, setEditStage] = useState('fikir');
+  const [editVision, setEditVision] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+
+  // Team member form
+  const [memberUserId, setMemberUserId] = useState('');
+  const [memberRoleKey, setMemberRoleKey] = useState('member');
+  const [memberTitle, setMemberTitle] = useState('');
+
+  // Venture task form
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskDue, setTaskDue] = useState('');
+  const [taskAssigneeId, setTaskAssigneeId] = useState('');
 
   // Canvas card draft per block
   const [draftByBlock, setDraftByBlock] = useState<Record<string, string>>({});
@@ -74,8 +103,19 @@ export function VenturesWorkspace({ initialSlug }: { initialSlug?: string }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<any>(`/v4/ventures/${encodeURIComponent(slug)}`);
+      const [res, tasksRes, usersRes] = await Promise.all([
+        apiRequest<any>(`/v4/ventures/${encodeURIComponent(slug)}`),
+        apiRequest<{ tasks: any[] }>(`/v41/ventures/${encodeURIComponent(slug)}/tasks`).catch(() => ({ tasks: [] })),
+        apiRequest<{ users: any[] } | any[]>('/users').catch(() => ({ users: [] })),
+      ]);
       setDetail(res);
+      setVentureTasks(tasksRes.tasks || []);
+      const uList = Array.isArray(usersRes) ? usersRes : usersRes.users || [];
+      setDirectoryUsers(uList.filter((u: any) => u.isActive));
+      setEditName(res.entity?.name || '');
+      setEditStage(res.entity?.stage || 'fikir');
+      setEditVision(res.entity?.vision || '');
+      setEditDescription(res.entity?.description || '');
     } catch (err: any) {
       setError(err?.message || 'Girişim çalışma alanı yüklenemedi.');
       setDetail(null);
@@ -91,6 +131,81 @@ export function VenturesWorkspace({ initialSlug }: { initialSlug?: string }) {
   useEffect(() => {
     if (activeSlug) void loadDetail(activeSlug);
   }, [activeSlug, loadDetail]);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiRequest(`/v4/entities/${encodeURIComponent(activeSlug)}`, {
+        method: 'PATCH',
+        body: {
+          name: editName.trim(),
+          stage: editStage,
+          vision: editVision.trim(),
+          description: editDescription.trim(),
+        },
+      });
+      setEditingProfile(false);
+      setNotice('Girişim bilgileri güncellendi.');
+      await Promise.all([loadVentures(), loadDetail(activeSlug)]);
+    } catch (err: any) {
+      setError(err?.message || 'Girişim profili güncellenemedi.');
+    }
+  };
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memberUserId) return;
+    setError(null);
+    try {
+      await apiRequest(`/v4/entities/${encodeURIComponent(activeSlug)}/memberships`, {
+        method: 'POST',
+        body: {
+          userId: Number(memberUserId),
+          roleKey: memberRoleKey,
+          title: memberTitle.trim() || VENTURE_ROLE_LABELS[memberRoleKey] || 'Ekip Üyesi',
+        },
+      });
+      setMemberUserId('');
+      setMemberTitle('');
+      setNotice('Girişim ekip üyesi eklendi.');
+      await loadDetail(activeSlug);
+    } catch (err: any) {
+      setError(err?.message || 'Üye eklenemedi.');
+    }
+  };
+
+  const handleRemoveMember = async (membershipId: number) => {
+    try {
+      await apiRequest(`/v4/entities/${encodeURIComponent(activeSlug)}/memberships/${membershipId}`, {
+        method: 'DELETE',
+      });
+      setNotice('Girişim üyeliği kaldırıldı.');
+      await loadDetail(activeSlug);
+    } catch (err: any) {
+      setError(err?.message || 'Üye kaldırılamadı.');
+    }
+  };
+
+  const handleCreateVentureTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taskTitle.trim()) return;
+    try {
+      await apiRequest(`/v41/ventures/${encodeURIComponent(activeSlug)}/tasks`, {
+        method: 'POST',
+        body: {
+          title: taskTitle.trim(),
+          dueDate: taskDue || null,
+          assigneeId: taskAssigneeId ? Number(taskAssigneeId) : null,
+        },
+      });
+      setTaskTitle('');
+      setTaskDue('');
+      setNotice('Girişim görevi oluşturuldu.');
+      await loadDetail(activeSlug);
+    } catch (err: any) {
+      setError(err?.message || 'Görev oluşturulamadı.');
+    }
+  };
 
   const handleCreateVenture = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -271,40 +386,97 @@ export function VenturesWorkspace({ initialSlug }: { initialSlug?: string }) {
         </div>
       )}
 
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-bold cursor-pointer">×</button>
+        </div>
+      )}
+
       {loading && !detail ? (
         <div className="text-xs text-[#6B7280]">Girişim verileri yükleniyor...</div>
       ) : detail ? (
         <div className="space-y-4">
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">{detail.entity?.name}</h2>
-              <p className="text-xs text-[#6B7280] dark:text-slate-400">
-                Aşama:{' '}
-                <span className="font-semibold text-[#1A1C1C] dark:text-slate-200">
-                  {({
-                    fikir: 'Fikir',
-                    dogrulama: 'Doğrulama',
-                    mvp: 'MVP',
-                    pilot: 'Pilot',
-                    buyume: 'Büyüme',
-                    olgunluk: 'Olgunluk',
-                  } as Record<string, string>)[String(detail.entity?.stage || '')] || detail.entity?.stage}
-                </span>{' '}
-                · {detail.entity?.vision || detail.entity?.description}
-              </p>
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#1A1C1C] dark:text-white">{detail.entity?.name}</h2>
+                <p className="text-xs text-[#6B7280] dark:text-slate-400">
+                  Aşama:{' '}
+                  <span className="font-semibold text-[#1A1C1C] dark:text-slate-200">
+                    {({
+                      fikir: 'Fikir',
+                      dogrulama: 'Doğrulama',
+                      mvp: 'MVP',
+                      pilot: 'Pilot',
+                      buyume: 'Büyüme',
+                      olgunluk: 'Olgunluk',
+                    } as Record<string, string>)[String(detail.entity?.stage || '')] || detail.entity?.stage}
+                  </span>{' '}
+                  · {detail.entity?.vision || detail.entity?.description}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="text-xs text-[#6B7280] tabular-nums">
+                  Ekip: {(detail.team || []).length} kişi · Görev: {ventureTasks.length} · Net Bakiye: {Number(detail.financeSummary?.netBalance || 0).toLocaleString('tr-TR')} TRY
+                </div>
+                {detail.canManage && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfile((v) => !v)}
+                    className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Düzenle
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="text-xs text-[#6B7280] tabular-nums">
-              Ekip: {(detail.team || []).length} kişi · Yatırımcı: {(detail.investors || []).length} · Net Bakiye: {Number(detail.financeSummary?.netBalance || 0).toLocaleString('tr-TR')} TRY
-            </div>
+
+            {editingProfile && (
+              <form onSubmit={handleSaveProfile} className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs">
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Girişim adı"
+                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                />
+                <select
+                  value={editStage}
+                  onChange={(e) => setEditStage(e.target.value)}
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                >
+                  <option value="fikir">Fikir</option>
+                  <option value="dogrulama">Doğrulama</option>
+                  <option value="mvp">MVP</option>
+                  <option value="pilot">Pilot</option>
+                  <option value="buyume">Büyüme</option>
+                </select>
+                <input
+                  type="text"
+                  value={editVision}
+                  onChange={(e) => setEditVision(e.target.value)}
+                  placeholder="Kısa vizyon"
+                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                />
+                <button type="submit" className="h-9 px-4 rounded-lg bg-[#004AC6] text-white font-semibold cursor-pointer">
+                  Değişiklikleri Kaydet
+                </button>
+              </form>
+            )}
           </div>
 
           {/* Sub-tabs */}
           <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-2">
             {[
-              { id: 'canvas', label: 'Görsel İş Modeli Kanvası (9 Blok)', icon: LayoutGrid },
-              { id: 'roadmap', label: `Yol Haritası & Riskler (${(detail.milestones || []).length})`, icon: Milestone },
-              { id: 'investors', label: `Yatırımcı Hattı (${(detail.investors || []).length})`, icon: Briefcase },
-              { id: 'finances', label: `İzole Girişim Finansı (${(detail.finances || []).length})`, icon: Wallet },
+              { id: 'canvas', label: 'İş Modeli Kanvası', icon: LayoutGrid },
+              { id: 'tasks', label: `Görevler (${ventureTasks.length})`, icon: CheckSquare },
+              { id: 'team', label: `Ekip & Roller (${(detail.team || []).length})`, icon: Users },
+              { id: 'roadmap', label: `Yol Haritası (${(detail.milestones || []).length})`, icon: Milestone },
+              { id: 'investors', label: `Yatırımcılar (${(detail.investors || []).length})`, icon: Briefcase },
+              { id: 'finances', label: `Finans (${(detail.finances || []).length})`, icon: Wallet },
             ].map((t) => {
               const Icon = t.icon;
               return (
@@ -562,6 +734,139 @@ export function VenturesWorkspace({ initialSlug }: { initialSlug?: string }) {
                       <span className="font-semibold tabular-nums text-[#1A1C1C] dark:text-white">
                         {Number(f.amount || 0).toLocaleString('tr-TR')} {f.currency || 'TRY'}
                       </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+          {tab === 'tasks' && (
+            <div className="space-y-3">
+              {detail.canManage && (
+                <form
+                  onSubmit={handleCreateVentureTask}
+                  className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={taskTitle}
+                    onChange={(e) => setTaskTitle(e.target.value)}
+                    placeholder="Girişim görevi başlığı"
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                  <select
+                    value={taskAssigneeId}
+                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="">Sorumlu seçin</option>
+                    {(detail.team || []).map((m: any) => (
+                      <option key={m.userId} value={m.userId}>
+                        {m.fullName}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="date"
+                    value={taskDue}
+                    onChange={(e) => setTaskDue(e.target.value)}
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                  <button type="submit" className="h-9 px-3 rounded-lg bg-[#004AC6] text-white font-semibold cursor-pointer">
+                    Görev Ekle
+                  </button>
+                </form>
+              )}
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] divide-y divide-[#F0F1F3] dark:divide-slate-800">
+                {ventureTasks.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#6B7280]">Bu girişime ait görev bulunmuyor.</div>
+                ) : (
+                  ventureTasks.map((t) => (
+                    <div key={t.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          <span className="font-mono text-slate-400 mr-1.5">{t.code}</span>
+                          {t.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {t.assigneeName || 'Atama bekliyor'}{t.dueDate ? ` · Son: ${t.dueDate}` : ''}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">{t.status}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'team' && (
+            <div className="space-y-3">
+              {detail.canManage && (
+                <form
+                  onSubmit={handleAddMember}
+                  className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs"
+                >
+                  <select
+                    required
+                    value={memberUserId}
+                    onChange={(e) => setMemberUserId(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="">Kişi seçin</option>
+                    {directoryUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.fullName}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={memberTitle}
+                    onChange={(e) => setMemberTitle(e.target.value)}
+                    placeholder="Özel pozisyon unvanı (örn. Ürün Sorumlusu)"
+                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                  <select
+                    value={memberRoleKey}
+                    onChange={(e) => setMemberRoleKey(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="lead">Girişim Lideri</option>
+                    <option value="operations">Operasyon</option>
+                    <option value="project">Proje</option>
+                    <option value="finance">Finans</option>
+                    <option value="member">Üye</option>
+                  </select>
+                  <button type="submit" className="h-9 px-3 rounded-lg bg-[#004AC6] text-white font-semibold cursor-pointer">
+                    Ekibe Ekle
+                  </button>
+                </form>
+              )}
+
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] divide-y divide-[#F0F1F3] dark:divide-slate-800">
+                {(detail.team || []).length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#6B7280]">Henüz ekip üyesi atanmadı.</div>
+                ) : (
+                  (detail.team || []).map((m: any) => (
+                    <div key={m.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">{m.fullName}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {m.title || VENTURE_ROLE_LABELS[m.roleKey] || m.roleKey} · Yetki: {VENTURE_ROLE_LABELS[m.roleKey] || m.roleKey}
+                        </p>
+                      </div>
+                      {detail.canManage && m.roleKey !== 'founder' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveMember(m.id)}
+                          aria-label={`${m.fullName} üyeliğini kaldır`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   ))
                 )}

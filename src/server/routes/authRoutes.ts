@@ -7,7 +7,8 @@ import {
   canManageUsers,
   getUserUnitIds,
   isExecutive,
-  isExternalArtistOnly,
+  resolveUserLandingExperience,
+  type EntityMembershipLite,
 } from '../../domain/authorization.ts';
 import { dbClient, seedInitialWorkspaceTemplatesAsync, writeAuditLogAsync } from '../db.ts';
 import { utcNowSql, utcOffsetSql } from '../database/client.ts';
@@ -89,7 +90,7 @@ export function createAuthRouter(): Router {
       initialized: userCount > 0,
       authenticated: Boolean(activeUser),
       appName: 'ÇMP Core',
-      version: '4.0.0',
+      version: '4.1.0',
       organization: 'Çağdaş Müzik Platformu',
       timezone: 'Europe/Istanbul',
       googleOAuthConfigured,
@@ -501,17 +502,27 @@ export function createAuthRouter(): Router {
 
     const memberUnits = Array.from(getUserUnitIds(user.id, snapshot));
 
-    const [unreadRow, userRow, sgRow] = await Promise.all([
+    const [unreadRow, userRow, sgRow, entityMemberships, ventureRows] = await Promise.all([
       dbClient.get<{ c: number }>('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', [user.id]),
       dbClient.get<{ skillsJson: string; phone: string }>('SELECT skills_json AS skillsJson, phone FROM users WHERE id = ?', [user.id]),
       dbClient.get<{ id: number }>("SELECT id FROM users WHERE global_role = 'secretary_general' AND is_active = 1 ORDER BY id ASC LIMIT 1"),
+      dbClient.query<EntityMembershipLite & { title: string; entityName: string; entityType: string }>(
+        `SELECT e.slug AS entitySlug, e.name AS entityName, e.entity_type AS entityType,
+                em.role_key AS roleKey, em.title, em.status
+         FROM entity_memberships em
+         JOIN entities e ON e.id = em.entity_id
+         WHERE em.user_id = ? AND em.status = 'active'`,
+        [user.id],
+      ),
+      dbClient.query<{ slug: string }>("SELECT slug FROM entities WHERE entity_type = 'venture' AND is_active = 1"),
     ]);
 
-    const dashboardPersona = computeDashboardPersona(
-      user.globalRole,
-      coordinatorUnits.length > 0,
-      responsibleOffices.length > 0,
+    const landing = resolveUserLandingExperience(
+      authz,
+      entityMemberships,
+      ventureRows.map((v) => v.slug),
     );
+    const dashboardPersona: DashboardPersona = landing.dashboardPersona;
 
     const appointedBoardEntry = snapshot.executiveBoardMembers?.find((m) => m.userId === user.id) || null;
     const isBoardMember = isExecutiveBoardMember(user, snapshot);
@@ -525,6 +536,10 @@ export function createAuthRouter(): Router {
         skills: safeJsonParse<string[]>(userRow?.skillsJson, []),
       },
       dashboardPersona,
+      defaultRoute: landing.defaultRoute,
+      legalScopes: landing.legalScopes,
+      accessibleVentureSlugs: landing.accessibleVentureSlugs,
+      entityMemberships,
       isExecutive: isExecutive(user),
       isExecutiveBoardMember: isBoardMember,
       isBoardChair,
@@ -533,7 +548,7 @@ export function createAuthRouter(): Router {
         : null,
       canManageUsers: canManageUsers(authz),
       canManageOrgDiagrams: canManageOrgDiagrams(authz),
-      isExternalArtist: isExternalArtistOnly(authz),
+      isExternalArtist: landing.isExternalArtist,
       canManageArtistPortal: canManageArtistPortal(authz),
       coordinatorUnits,
       responsibleOffices,

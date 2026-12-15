@@ -533,20 +533,30 @@ test('Database Configuration & MySQL Safety Guarantees', async (t) => {
       assert.ok(getCols('production_lifecycle_items').includes('ensemble_production_id'));
       assert.ok(getCols('sponsorship_records').includes('confirmed_amount'));
       assert.ok(getCols('impact_reports').includes('attendee_count'));
-      // Migration 014 v4.0.0 verification
+      // Migration 014 & 015 v4.1.0 verification
       assert.ok(getCols('entities').includes('legal_status'));
       assert.ok(getCols('entity_memberships').includes('role_key'));
       assert.ok(getCols('executive_directives').includes('linked_task_id'));
+      assert.ok(getCols('executive_directives').includes('idempotency_key'));
       assert.ok(getCols('venture_canvas_blocks').includes('block_key'));
       assert.ok(getCols('legal_cases').includes('legal_scope'));
       assert.ok(getCols('mailbox_delegations').includes('mailbox_email'));
       assert.ok(getCols('tasks').includes('estimated_hours'));
+      assert.ok(getCols('tasks').includes('workflow_stage'));
+      assert.ok(getCols('tasks').includes('feedback_response'));
+      assert.ok(getCols('units').includes('operational_status'));
+      assert.ok(getCols('unit_opportunities').includes('slots_needed'));
+      assert.ok(getCols('opportunity_interests').includes('linked_task_id'));
+      assert.ok(getCols('operational_reports').includes('sent_to_founder'));
       assert.ok(getCols('comm_content_items').includes('shoot_date'));
       assert.ok(getCols('events').includes('technical_rider_json'));
 
-      // Verify 1:1 SQLite & MySQL migration count (001-014) and shared version parity (003-014)
+      const oyunRow = sqlite.prepare("SELECT name FROM entities WHERE slug = 'oyunekipman'").get() as { name: string };
+      assert.equal(oyunRow?.name, 'OyunEkipman.com');
+
+      // Verify 1:1 SQLite & MySQL migration count (001-015) and shared version parity (003-015)
       assert.equal(MIGRATIONS.length, MYSQL_MIGRATIONS.length);
-      assert.equal(MIGRATIONS.length, 14);
+      assert.equal(MIGRATIONS.length, 15);
       assert.deepEqual(
         MIGRATIONS.slice(2).map((m) => m.version),
         MYSQL_MIGRATIONS.slice(2).map((m) => m.version),
@@ -555,6 +565,8 @@ test('Database Configuration & MySQL Safety Guarantees', async (t) => {
       assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '013_v340_stage10_institutional_expansion'));
       assert.ok(MIGRATIONS.some((m) => m.version === '014_v400_institutional_venture_os'));
       assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '014_v400_institutional_venture_os'));
+      assert.ok(MIGRATIONS.some((m) => m.version === '015_v410_ux_operations_redesign'));
+      assert.ok(MYSQL_MIGRATIONS.some((m) => m.version === '015_v410_ux_operations_redesign'));
     } finally {
       sqlite.close();
     }

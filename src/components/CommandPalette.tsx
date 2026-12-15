@@ -62,14 +62,15 @@ const FILTER_OPTIONS: { id: 'all' | SearchResultType; label: string }[] = [
 
 const QUICK_JUMPS = [
   { label: 'Ana Sayfa', path: '/dashboard', icon: 'dashboard' },
-  { label: 'İşler (Görevler & Çalışmalar)', path: '/tasks', icon: 'task_alt' },
-  { label: 'Takvim', path: '/calendar', icon: 'calendar_month' },
-  { label: 'Onay Merkezi', path: '/approvals', icon: 'fact_check' },
-  { label: 'Bilgi Bankası & Kurumsal Hafıza', path: '/knowledge', icon: 'menu_book' },
-  { label: 'CMP Intelligence Asistanı', path: '/intelligence', icon: 'auto_awesome' },
+  { label: 'Görevler', path: '/tasks', icon: 'task_alt' },
+  { label: 'Projeler', path: '/projects', icon: 'folder_open' },
+  { label: 'Etkinlikler', path: '/events', icon: 'event' },
   { label: 'Ekip', path: '/governance', icon: 'groups' },
+  { label: 'Takvim', path: '/calendar', icon: 'calendar_month' },
+  { label: 'CMP Connect', path: '/connect', icon: 'forum' },
+  { label: 'Onay Merkezi', path: '/approvals', icon: 'fact_check' },
   { label: "CMP'nin Yolculuğu", path: '/journey', icon: 'history_edu' },
-  { label: 'Ayarlar & Yönetim', path: '/settings', icon: 'tune' },
+  { label: 'Ayarlar', path: '/settings', icon: 'tune' },
 ];
 
 export function CommandPalette({ open, onClose, onNavigatePath }: CommandPaletteProps) {

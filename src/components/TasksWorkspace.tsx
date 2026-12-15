@@ -20,9 +20,11 @@ import { apiRequest, formatIstanbulDate } from '../lib/api.ts';
 import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
+  TASK_WORKFLOW_STAGE_LABELS,
   type TaskPriority,
   type TaskRecord,
   type TaskStatus,
+  type TaskWorkflowStage,
   type UnitRecord,
   type UserSummary,
 } from '../domain/types.ts';
@@ -85,7 +87,9 @@ export function TasksWorkspace({
   const [quickError, setQuickError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'kanban' | 'table' | 'timeline' | 'by_unit'>('kanban');
-  const [scope, setScope] = useState<'all' | 'mine' | 'overdue' | 'archive'>('all');
+  const [scope, setScope] = useState<
+    'all' | 'mine' | 'created' | 'unassigned' | 'feedback' | 'overdue' | 'archive'
+  >('all');
   const [unitFilter, setUnitFilter] = useState<string>(initialUnitFilter ? String(initialUnitFilter) : 'all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -96,6 +100,8 @@ export function TasksWorkspace({
   const [editingChecklistId, setEditingChecklistId] = useState<number | null>(null);
   const [editingChecklistTitle, setEditingChecklistTitle] = useState('');
   const [newCommentText, setNewCommentText] = useState('');
+  const [feedbackDraft, setFeedbackDraft] = useState('');
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
 
   // Inline creation drawer (zero fixed modal)
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -203,11 +209,19 @@ export function TasksWorkspace({
           if (t.status !== 'completed' && t.status !== 'cancelled') return false;
         } else {
           if (t.status === 'cancelled') return false;
-          // In Kanban view (all/mine), keep completed tasks visible in the 3rd "Tamamlandı" column
-          if (t.status === 'completed' && (viewMode !== 'kanban' || scope === 'overdue')) {
+          if (t.status === 'completed' && (viewMode !== 'kanban' || scope === 'overdue' || scope === 'unassigned' || scope === 'feedback')) {
             return false;
           }
-          if (scope === 'mine' && t.assigneeId !== currentUser.id && t.creatorId !== currentUser.id) {
+          if (scope === 'mine' && t.assigneeId !== currentUser.id) {
+            return false;
+          }
+          if (scope === 'created' && t.creatorId !== currentUser.id) {
+            return false;
+          }
+          if (scope === 'unassigned' && t.assigneeId !== null && t.assigneeId !== undefined) {
+            return false;
+          }
+          if (scope === 'feedback' && t.workflowStage !== 'feedback_requested') {
             return false;
           }
           if (scope === 'overdue' && !isTaskOverdue(t, todayIso)) {
@@ -499,15 +513,50 @@ export function TasksWorkspace({
 
   const overdueCount = tasks.filter((t) => isTaskOverdue(t, todayIso)).length;
   const archivedCount = tasks.filter((t) => t.status === 'completed' || t.status === 'cancelled').length;
+  const unassignedCount = tasks.filter((t) => !t.assigneeId && t.status !== 'completed' && t.status !== 'cancelled').length;
+  const feedbackPendingCount = tasks.filter(
+    (t) => t.workflowStage === 'feedback_requested' && t.status !== 'completed' && t.status !== 'cancelled',
+  ).length;
   const activeBoardColumns = BOARD_COLUMNS;
+
+  async function handleRequestFeedback(taskId: number) {
+    setFeedbackBusy(true);
+    try {
+      await apiRequest(`/tasks/${taskId}/request-feedback`, {
+        method: 'POST',
+        body: { note: feedbackDraft.trim() || 'Mevcut ilerleme hakkında kısa geri bildirim paylaşabilir misiniz?' },
+      });
+      setFeedbackDraft('');
+      await Promise.all([openTaskDetail(taskId), loadTasks()]);
+      onTasksChanged?.();
+    } finally {
+      setFeedbackBusy(false);
+    }
+  }
+
+  async function handleSubmitFeedback(taskId: number) {
+    if (feedbackDraft.trim().length < 3) return;
+    setFeedbackBusy(true);
+    try {
+      await apiRequest(`/tasks/${taskId}/submit-feedback`, {
+        method: 'POST',
+        body: { response: feedbackDraft.trim() },
+      });
+      setFeedbackDraft('');
+      await Promise.all([openTaskDetail(taskId), loadTasks()]);
+      onTasksChanged?.();
+    } finally {
+      setFeedbackBusy(false);
+    }
+  }
 
   return (
     <div className="space-y-4 cmp-enter">
-      {/* Compact Header + Görevler / Çalışmalar Top Switcher */}
+      {/* Compact Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            İşler
+            {mainTab === 'works' ? 'Çalışmalar' : 'Görevler'}
           </h1>
           <div className="inline-flex p-0.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900">
             <button
@@ -806,10 +855,13 @@ export function TasksWorkspace({
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex flex-wrap border border-[#E8E8E8] dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-[#161B22]">
             {[
-              { id: 'all', label: 'Aktif Görevler' },
-              { id: 'mine', label: 'Görevlerim' },
+              { id: 'all', label: 'Birim Görevleri' },
+              { id: 'mine', label: 'Bana Atananlar' },
+              { id: 'created', label: 'Oluşturduklarım' },
+              { id: 'unassigned', label: `Atama Bekleyen (${unassignedCount})` },
+              { id: 'feedback', label: `Geri Bildirim (${feedbackPendingCount})` },
               { id: 'overdue', label: `Gecikenler (${overdueCount})` },
-              { id: 'archive', label: `Yapılanlar / Arşiv (${archivedCount})` },
+              { id: 'archive', label: `Tamamlananlar (${archivedCount})` },
             ].map((item) => (
               <button
                 key={item.id}
@@ -1452,6 +1504,64 @@ export function TasksWorkspace({
                     </p>
                   </div>
                 )}
+
+                {/* v4.1 Workflow Stage & Feedback Chain */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Aşama:{' '}
+                      <span className="text-[#004AC6] dark:text-blue-400">
+                        {TASK_WORKFLOW_STAGE_LABELS[(selectedTask.workflowStage || 'new') as TaskWorkflowStage] || 'Yeni'}
+                      </span>
+                    </span>
+                    {selectedTask.delegatedByName && (
+                      <span className="text-[11px] text-slate-500">
+                        Aktaran: {selectedTask.delegatedByName}
+                      </span>
+                    )}
+                  </div>
+                  {selectedTask.feedbackRequestNote && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200">
+                      <span className="font-semibold">Geri Bildirim Talebi: </span>
+                      {selectedTask.feedbackRequestNote}
+                    </div>
+                  )}
+                  {selectedTask.feedbackResponse && (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-900 dark:text-emerald-200">
+                      <span className="font-semibold">Gönderilen Geri Bildirim: </span>
+                      {selectedTask.feedbackResponse}
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={feedbackDraft}
+                      onChange={(e) => setFeedbackDraft(e.target.value)}
+                      placeholder="Geri bildirim notu veya durum yanıtı yazın..."
+                      className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {(isExecUser || selectedTask.creatorId === currentUser.id) && (
+                        <button
+                          type="button"
+                          disabled={feedbackBusy}
+                          onClick={() => void handleRequestFeedback(selectedTask.id)}
+                          className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold hover:bg-amber-50 cursor-pointer whitespace-nowrap"
+                        >
+                          Geri Bildirim İste
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={feedbackBusy || feedbackDraft.trim().length < 3}
+                        onClick={() => void handleSubmitFeedback(selectedTask.id)}
+                        className="px-3 py-1.5 rounded-lg bg-[#004AC6] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        Geri Bildirim Gönder
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
                 {(() => {
                   const list = selectedTask.checklists ?? [];

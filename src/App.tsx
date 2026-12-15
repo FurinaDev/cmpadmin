@@ -20,6 +20,7 @@ import { CommandPalette } from './components/CommandPalette.tsx';
 import { InstitutionalFooter } from './components/InstitutionalFooter.tsx';
 import { CmpBrandLogo } from './components/CmpBrandLogo.tsx';
 import { NotificationItem, ProfileCard } from './components/ui/CmpUi.tsx';
+import { GlobalCreateModal } from './components/GlobalCreateModal.tsx';
 import type { EnterpriseSection } from './components/EnterpriseModulesWorkspace.tsx';
 
 // Route-level code splitting & hover prefetch registry for instant workspace switching
@@ -44,7 +45,6 @@ const loadKnowledgeGraphWorkspace = () => import('./components/KnowledgeGraphWor
 const loadEnterpriseModulesWorkspace = () => import('./components/EnterpriseModulesWorkspace.tsx');
 const loadTimelineWorkspace = () => import('./components/TimelineWorkspace.tsx');
 const loadCmpJourneyWorkspace = () => import('./components/CmpJourneyWorkspace.tsx');
-const loadCmpRoadmapWorkspace = () => import('./components/CmpRoadmapWorkspace.tsx');
 const loadUnifiedApprovalsWorkspace = () => import('./components/UnifiedApprovalsWorkspace.tsx');
 const loadSgCommandDeskWorkspace = () => import('./components/SgCommandDeskWorkspace.tsx');
 const loadParantezWorkspace = () => import('./components/ParantezWorkspace.tsx');
@@ -61,23 +61,24 @@ function prefetchLoader(loader?: () => Promise<unknown>) {
 function prefetchSection(section: AppSection) {
   switch (section) {
     case 'tasks':
-    case 'projects':
-    case 'events':
     case 'funding':
     case 'open_calls':
     case 'production_lifecycle':
       prefetchLoader(loadTasksWorkspace);
       break;
+    case 'projects':
+    case 'events':
+    case 'surveys':
+      prefetchLoader(loadProjectsEventsSurveysWorkspace);
+      break;
     case 'timeline': prefetchLoader(loadTimelineWorkspace); break;
     case 'journey': prefetchLoader(loadCmpJourneyWorkspace); break;
-    case 'roadmap': prefetchLoader(loadCmpRoadmapWorkspace); break;
     case 'governance': prefetchLoader(loadGovernanceWorkspace); break;
     case 'secretariat': prefetchLoader(loadSecretariatWorkspace); break;
     case 'approvals': prefetchLoader(loadUnifiedApprovalsWorkspace); break;
     case 'ensemble': prefetchLoader(loadEnsembleWorkspace); break;
     case 'unit': prefetchLoader(loadUnitWorkspaceView); break;
     case 'connect': prefetchLoader(loadConnectWorkspace); break;
-    case 'surveys': prefetchLoader(loadProjectsEventsSurveysWorkspace); break;
     case 'mail': prefetchLoader(loadMailCenterWorkspace); break;
     case 'members':
     case 'knowledge':
@@ -152,9 +153,6 @@ const TimelineWorkspace = lazy(() =>
 );
 const CmpJourneyWorkspace = lazy(() =>
   loadCmpJourneyWorkspace().then((m) => ({ default: m.CmpJourneyWorkspace })),
-);
-const CmpRoadmapWorkspace = lazy(() =>
-  loadCmpRoadmapWorkspace().then((m) => ({ default: m.CmpRoadmapWorkspace })),
 );
 const UnifiedApprovalsWorkspace = lazy(() =>
   loadUnifiedApprovalsWorkspace().then((m) => ({ default: m.UnifiedApprovalsWorkspace })),
@@ -243,6 +241,10 @@ type UnitWithAccess = UnitRecord & {
 interface AuthContextState {
   user: UserSummary;
   dashboardPersona: DashboardPersona;
+  defaultRoute?: string;
+  legalScopes?: string[];
+  accessibleVentureSlugs?: string[];
+  entityMemberships?: { entitySlug: string; roleKey: string; title?: string; status: string }[];
   isExecutive?: boolean;
   isExecutiveBoardMember?: boolean;
   isBoardChair?: boolean;
@@ -270,8 +272,6 @@ const ENTERPRISE_SECTIONS = new Set<AppSection>([
 
 const WORKS_SECTIONS = new Set<AppSection>([
   'works',
-  'projects',
-  'events',
   'funding',
   'open_calls',
   'production_lifecycle',
@@ -316,7 +316,7 @@ export default function App() {
     googleWorkspaceConfigured: false,
     hostingerMailConfigured: false,
     aiConfigured: false,
-    version: '4.0.0',
+    version: '4.1.0',
   });
 
   const [authContext, setAuthContext] = useState<AuthContextState | null>(null);
@@ -348,6 +348,7 @@ export default function App() {
   const [governanceUnitPreset, setGovernanceUnitPreset] = useState<number | null>(null);
   const [mailComposePreset, setMailComposePreset] = useState<{ to: string; subject?: string } | null>(null);
   const [newTaskSignal, setNewTaskSignal] = useState(0);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -357,15 +358,15 @@ export default function App() {
 
   const [openSidebarGroups, setOpenSidebarGroups] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') {
-      return { units: true };
+      return { more: false, units: false };
     }
     try {
-      const saved = window.localStorage.getItem('cmp_sidebar_groups_v28');
+      const saved = window.localStorage.getItem('cmp_sidebar_groups_v41');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore storage errors
     }
-    return { units: true };
+    return { more: false, units: false };
   });
 
   // Forced password update modal state when mustResetPassword === true
@@ -395,7 +396,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('cmp_sidebar_groups_v28', JSON.stringify(openSidebarGroups));
+      window.localStorage.setItem('cmp_sidebar_groups_v41', JSON.stringify(openSidebarGroups));
     } catch {
       // ignore
     }
@@ -521,7 +522,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authContext]);
 
-  const refreshCoreData = useCallback(async (isArtistOnly = false) => {
+  const refreshCoreData = useCallback(async (isArtistOnly = false, isExternalScope = false) => {
     if (isArtistOnly) {
       setUnits([]);
       setUsers([]);
@@ -529,8 +530,12 @@ export default function App() {
       return;
     }
     const [uRes, usrRes, notifRes, entRes] = await Promise.all([
-      apiRequest<{ units: UnitWithAccess[] } | UnitWithAccess[]>('/units').catch(() => ({ units: [] })),
-      apiRequest<{ users: UserSummary[] } | UserSummary[]>('/users').catch(() => ({ users: [] })),
+      isExternalScope
+        ? Promise.resolve({ units: [] as UnitWithAccess[] })
+        : apiRequest<{ units: UnitWithAccess[] } | UnitWithAccess[]>('/units').catch(() => ({ units: [] })),
+      isExternalScope
+        ? Promise.resolve({ users: [] as UserSummary[] })
+        : apiRequest<{ users: UserSummary[] } | UserSummary[]>('/users').catch(() => ({ users: [] })),
       apiRequest<{ notifications: any[] } | any[]>('/notifications').catch(() => ({ notifications: [] })),
       apiRequest<{ entities?: any[]; access?: any }>('/v4/entities').catch(() => ({ entities: [], access: {} })),
     ]);
@@ -558,13 +563,23 @@ export default function App() {
           googleWorkspaceConfigured: Boolean(status.googleOAuthConfigured || status.googleWorkspaceConfigured),
           hostingerMailConfigured: Boolean(status.mailConfigured || status.hostingerMailConfigured),
           aiConfigured: Boolean(status.ai?.configured || status.aiConfigured),
-          version: status.version || '4.0.0',
+          version: status.version || '4.1.0',
         });
         if (status.authenticated) {
           try {
             const me = await apiRequest<AuthContextState>('/auth/me');
             setAuthContext(me);
-            await refreshCoreData(Boolean(me.isExternalArtist || me.user.globalRole === 'external_collaborator'));
+            const artistOnly = Boolean(me.isExternalArtist);
+            const externalScope = me.user.globalRole === 'external_collaborator';
+            await refreshCoreData(artistOnly, externalScope);
+            const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+            if (
+              me.defaultRoute &&
+              me.defaultRoute !== '/dashboard' &&
+              (currentPath === '/' || currentPath === '/dashboard' || currentPath === '/artist-portal')
+            ) {
+              navigateToPath(me.defaultRoute);
+            }
           } catch {
             setAuthContext(null);
           }
@@ -576,16 +591,19 @@ export default function App() {
       }
     }
     void init();
-  }, [refreshCoreData]);
+  }, [refreshCoreData, navigateToPath]);
 
   async function handleAuthenticated() {
     const me = await apiRequest<AuthContextState>('/auth/me');
-    const artistOnly = Boolean(me.isExternalArtist || me.user.globalRole === 'external_collaborator');
+    const artistOnly = Boolean(me.isExternalArtist);
+    const externalScope = me.user.globalRole === 'external_collaborator';
     setAuthContext(me);
     setSystemStatus((prev) => ({ ...prev, needsBootstrap: false }));
-    await refreshCoreData(artistOnly);
+    await refreshCoreData(artistOnly, externalScope);
 
-    if (artistOnly) {
+    if (me.defaultRoute) {
+      navigateToPath(me.defaultRoute);
+    } else if (artistOnly) {
       navigateToPath('/artist-portal');
     } else if (me.user.globalRole === 'ensemble_only') {
       navigateToPath('/ensemble');
@@ -611,9 +629,8 @@ export default function App() {
     setAuthContext((prev) => (prev ? { ...prev, unreadNotifications: 0 } : null));
   }
 
-  function handleQuickCreateTask() {
-    navigateToSection('tasks');
-    setNewTaskSignal((n) => n + 1);
+  function handleOpenGlobalCreate() {
+    setCreateModalOpen(true);
   }
 
   function handleOpenMailCompose(to: string, subject?: string) {
@@ -647,7 +664,9 @@ export default function App() {
   }
 
   const user = authContext.user;
-  const isExternalArtist = Boolean(authContext.isExternalArtist || user.globalRole === 'external_collaborator');
+  // v4.1: Strictly trust backend resolveUserLandingExperience so Legal Counsels & Venture users NEVER land in Artist Portal
+  const isExternalArtist = Boolean(authContext.isExternalArtist);
+  const isScopedExternal = user.globalRole === 'external_collaborator' && !isExternalArtist;
   const userInitials = user.fullName
     .split(' ')
     .map((p) => p[0])
@@ -746,33 +765,81 @@ export default function App() {
     : null;
 
   type NavItem = { id: AppSection; label: string; icon: string };
-  const primaryNavItems: NavItem[] = isEnsembleOnly
+  const primaryNavItems: NavItem[] = isScopedExternal
     ? [
-        { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
-        { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
-        { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+        ...(v4Access.canAccessCmpLegal || v4Access.canAccessParantezLegal
+          ? [{ id: 'legal' as AppSection, label: 'Hukuk Çalışma Alanı', icon: 'balance' }]
+          : []),
+        ...(v4Access.ventureCount > 0
+          ? [{ id: 'ventures' as AppSection, label: 'Girişimler', icon: 'rocket_launch' }]
+          : []),
+        ...(v4Access.canAccessParantez
+          ? [{ id: 'parantez' as AppSection, label: 'Parantez Derneği', icon: 'account_balance' }]
+          : []),
       ]
-    : isAdvisory
+    : isEnsembleOnly
       ? [
+          { id: 'ensemble', label: 'Ensemble Consensus', icon: 'music_note' },
           { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
           { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
-          { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
-          { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+          { id: 'connect', label: 'CMP Connect', icon: 'forum' },
         ]
+      : isAdvisory
+        ? [
+            { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
+            { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+            { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
+            { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+          ]
+        : [
+            { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
+            { id: 'tasks', label: 'Görevler', icon: 'task_alt' },
+            { id: 'projects', label: 'Projeler', icon: 'folder_open' },
+            { id: 'events', label: 'Etkinlikler', icon: 'event' },
+            ...(isExec || isCoordinator || canManageUsers
+              ? [{ id: 'governance' as AppSection, label: 'Ekip', icon: 'groups' }]
+              : [{ id: 'members' as AppSection, label: 'Ekip', icon: 'groups' }]),
+            { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+            { id: 'connect', label: 'CMP Connect', icon: 'forum' },
+          ];
+
+  const hasOrgSwitcher =
+    !isAdvisory &&
+    !isEnsembleOnly &&
+    (v4Access.canAccessParantez ||
+      v4Access.ventureCount > 0 ||
+      v4Access.canAccessCmpLegal ||
+      v4Access.canAccessParantezLegal);
+
+  const activeOrgKey =
+    route.section === 'parantez'
+      ? 'parantez'
+      : route.section === 'ventures'
+        ? 'ventures'
+        : route.section === 'legal'
+          ? 'legal'
+          : 'cmp';
+
+  const secondaryWorkspaces: NavItem[] = isScopedExternal
+    ? []
+    : isAdvisory
+      ? [{ id: 'journey', label: "CMP'nin Yolculuğu", icon: 'history_edu' }]
       : [
-          { id: 'overview', label: 'Ana Sayfa', icon: 'dashboard' },
-          { id: 'tasks', label: 'İşler', icon: 'task_alt' },
-          { id: 'calendar', label: 'Takvim', icon: 'calendar_month' },
+          ...(v4Access.canAccessSgDesk
+            ? [{ id: 'sg_desk' as AppSection, label: 'GS Operasyon Masası', icon: 'inbox' }]
+            : []),
+          ...(isBoardMember
+            ? [{ id: 'secretariat' as AppSection, label: 'Toplantılar & YK', icon: 'gavel' }]
+            : []),
           ...(canSeeApprovalCenter
             ? [{ id: 'approvals' as AppSection, label: 'Onay Merkezi', icon: 'fact_check' }]
             : []),
-          ...(isBoardMember
-            ? [{ id: 'secretariat' as AppSection, label: 'Yürütme Kurulu', icon: 'gavel' }]
-            : []),
-          ...(isExec || isCoordinator || canManageUsers
-            ? [{ id: 'governance' as AppSection, label: 'Ekip', icon: 'groups' }]
-            : [{ id: 'members' as AppSection, label: 'Ekip', icon: 'groups' }]),
+          { id: 'documents', label: 'Belgeler', icon: 'description' },
           { id: 'mail', label: 'E-posta', icon: 'mail' },
+          { id: 'announcements', label: 'Resmi Duyurular', icon: 'campaign' },
+          { id: 'knowledge', label: 'Bilgi Bankası', icon: 'menu_book' },
+          { id: 'analytics', label: 'Raporlar & Etki', icon: 'bar_chart' },
+          { id: 'journey', label: "CMP'nin Yolculuğu", icon: 'history_edu' },
         ];
 
   const renderSidebar = (isMobileDrawer = false) => {
@@ -890,9 +957,36 @@ export default function App() {
               </nav>
             </div>
           ) : (
-            /* CLEAN 5-ITEM SIDEBAR MODE */
-            <div className="space-y-5">
-              <nav className="space-y-1" aria-label="Ana gezinme">
+            /* CLEAN 7-ITEM PRIMARY SIDEBAR + ORGANIZATION SWITCHER + COLLAPSIBLE OTHER */
+            <div className="space-y-4">
+              {hasOrgSwitcher && !collapsed && (
+                <div className="px-1">
+                  <label className="sr-only" htmlFor="cmp-org-switcher">
+                    Yapı Seçici
+                  </label>
+                  <select
+                    id="cmp-org-switcher"
+                    value={activeOrgKey}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'cmp') navigateToPath(isScopedExternal ? authContext.defaultRoute || '/legal' : '/dashboard');
+                      else if (val === 'parantez') navigateToSection('parantez');
+                      else if (val === 'ventures') navigateToSection('ventures');
+                      else if (val === 'legal') navigateToSection('legal');
+                    }}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+                  >
+                    {!isScopedExternal && <option value="cmp">CMP · Ana Platform</option>}
+                    {v4Access.canAccessParantez && <option value="parantez">Parantez Derneği</option>}
+                    {v4Access.ventureCount > 0 && <option value="ventures">Girişimler</option>}
+                    {(v4Access.canAccessCmpLegal || v4Access.canAccessParantezLegal) && (
+                      <option value="legal">Hukuki Danışmanlık</option>
+                    )}
+                  </select>
+                </div>
+              )}
+
+              <nav className="space-y-0.5" aria-label="Ana gezinme">
                 {primaryNavItems.map((item) => {
                   const active =
                     route.section === item.id ||
@@ -921,21 +1015,68 @@ export default function App() {
                 })}
               </nav>
 
-              {accessibleUnits.length > 0 && !collapsed && !isEnsembleOnly && !isAdvisory && (
+              {/* Collapsible Secondary Workspaces ("Diğer") */}
+              {secondaryWorkspaces.length > 0 && (
+                <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800">
+                  {!collapsed && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenSidebarGroups((prev) => ({ ...prev, more: !prev.more }))
+                      }
+                      className="w-full px-3 py-1 mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400 hover:text-[#1A1C1C] dark:hover:text-white cursor-pointer"
+                    >
+                      <span>Diğer Alanlar</span>
+                      <span className="material-symbols-outlined text-[15px]">
+                        {openSidebarGroups.more ? 'expand_less' : 'expand_more'}
+                      </span>
+                    </button>
+                  )}
+                  {(collapsed || openSidebarGroups.more) && (
+                    <div className="space-y-0.5">
+                      {secondaryWorkspaces.map((item) => {
+                        const active = route.section === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onMouseEnter={() => prefetchSection(item.id)}
+                            onClick={() => navigateToSection(item.id)}
+                            title={collapsed ? item.label : undefined}
+                            className={`w-full flex items-center ${
+                              collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-1.5'
+                            } rounded-xl text-xs font-medium transition-all cursor-pointer ${
+                              active
+                                ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                                : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[17px] shrink-0">{item.icon}</span>
+                            {!collapsed && <span className="truncate">{item.label}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Collapsible Unit Workspaces */}
+              {accessibleUnits.length > 0 && !collapsed && !isEnsembleOnly && !isAdvisory && !isScopedExternal && (
                 <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() =>
-                      setOpenSidebarGroups((prev) => ({ ...prev, units: prev.units === false ? true : false }))
+                      setOpenSidebarGroups((prev) => ({ ...prev, units: !prev.units }))
                     }
                     className="w-full px-3 py-1 mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400 hover:text-[#1A1C1C] dark:hover:text-white cursor-pointer"
                   >
-                    <span>Koordinatörlük Alanları</span>
+                    <span>Birim Alanları</span>
                     <span className="material-symbols-outlined text-[15px]">
-                      {openSidebarGroups.units === false ? 'expand_more' : 'expand_less'}
+                      {openSidebarGroups.units ? 'expand_less' : 'expand_more'}
                     </span>
                   </button>
-                  {openSidebarGroups.units !== false && (
+                  {openSidebarGroups.units && (
                     <div className="space-y-0.5">
                       {accessibleUnits.map((u) => {
                         const bp =
@@ -975,138 +1116,59 @@ export default function App() {
                 </div>
               )}
 
-              {/* Multi-Entity Ecosystem & Governance Workspaces (RBAC-filtered) */}
-              {(v4Access.canAccessSgDesk ||
-                v4Access.canAccessParantez ||
-                v4Access.ventureCount > 0 ||
-                v4Access.canAccessParantezLegal ||
-                v4Access.canAccessCmpLegal) &&
-                !isAdvisory && (
-                  <div className={collapsed ? 'pt-2 border-t border-[#E8E8E8] dark:border-slate-800 space-y-1' : 'pt-3 border-t border-[#E8E8E8] dark:border-slate-800 space-y-0.5'}>
-                    {!collapsed && (
-                      <p className="px-3 py-1 mb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400">
-                        Ekosistem &amp; Yapılar
-                      </p>
-                    )}
-                    {v4Access.canAccessSgDesk && (
-                      <button
-                        type="button"
-                        onMouseEnter={() => prefetchSection('sg_desk')}
-                        onClick={() => navigateToSection('sg_desk')}
-                        title={collapsed ? 'GS Operasyon Masası' : undefined}
-                        className={`w-full flex items-center ${
-                          collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                        } rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                          route.section === 'sg_desk'
-                            ? 'bg-[#004AC6] text-white shadow-xs'
-                            : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[18px] shrink-0">inbox</span>
-                        {!collapsed && <span className="truncate">GS Yönetim Masası</span>}
-                      </button>
-                    )}
-                    {v4Access.canAccessParantez && (
-                      <button
-                        type="button"
-                        onMouseEnter={() => prefetchSection('parantez')}
-                        onClick={() => navigateToSection('parantez')}
-                        title={collapsed ? 'Parantez Derneği' : undefined}
-                        className={`w-full flex items-center ${
-                          collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                        } rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                          route.section === 'parantez'
-                            ? 'bg-[#004AC6] text-white shadow-xs'
-                            : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[18px] shrink-0">account_balance</span>
-                        {!collapsed && <span className="truncate">Parantez Derneği</span>}
-                      </button>
-                    )}
-                    {v4Access.ventureCount > 0 && (
-                      <button
-                        type="button"
-                        onMouseEnter={() => prefetchSection('ventures')}
-                        onClick={() => navigateToSection('ventures')}
-                        title={collapsed ? 'Girişimler Merkezi' : undefined}
-                        className={`w-full flex items-center ${
-                          collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                        } rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                          route.section === 'ventures'
-                            ? 'bg-[#004AC6] text-white shadow-xs'
-                            : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[18px] shrink-0">rocket_launch</span>
-                        {!collapsed && <span className="truncate">Girişimler Merkezi</span>}
-                      </button>
-                    )}
-                    {(v4Access.canAccessCmpLegal || v4Access.canAccessParantezLegal) && (
-                      <button
-                        type="button"
-                        onMouseEnter={() => prefetchSection('legal')}
-                        onClick={() => navigateToSection('legal')}
-                        title={collapsed ? 'Hukuki Danışmanlık' : undefined}
-                        className={`w-full flex items-center ${
-                          collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                        } rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                          route.section === 'legal'
-                            ? 'bg-[#004AC6] text-white shadow-xs'
-                            : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <span className="material-symbols-outlined text-[18px] shrink-0">balance</span>
-                        {!collapsed && <span className="truncate">Hukuki Danışmanlık</span>}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-              {/* Institutional Memory & Platform Roadmap — accessible to all internal users */}
-              <div className={collapsed ? 'pt-2 border-t border-[#E8E8E8] dark:border-slate-800 space-y-1' : 'pt-3 border-t border-[#E8E8E8] dark:border-slate-800 space-y-0.5'}>
-                {!collapsed && (
+              {/* Quick Ecosystem Links when relevant */}
+              {!collapsed && !isAdvisory && !isScopedExternal && (v4Access.canAccessParantez || v4Access.ventureCount > 0 || v4Access.canAccessCmpLegal || v4Access.canAccessParantezLegal) && (
+                <div className="pt-3 border-t border-[#E8E8E8] dark:border-slate-800 space-y-0.5">
                   <p className="px-3 py-1 mb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#434655]/85 dark:text-slate-400">
-                    Kurumsal Hafıza &amp; CMP OS
+                    Bağlı Yapılar
                   </p>
-                )}
-                <button
-                  type="button"
-                  onMouseEnter={() => prefetchSection('journey')}
-                  onFocus={() => prefetchSection('journey')}
-                  onClick={() => navigateToSection('journey')}
-                  title={collapsed ? "CMP'nin Yolculuğu" : undefined}
-                  className={`w-full flex items-center ${
-                    collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                  } rounded-xl text-xs font-semibold transition-all cmp-interactive cursor-pointer ${
-                    route.section === 'journey'
-                      ? 'bg-[#14171A] text-[#34D399] shadow-xs'
-                      : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-[18px] shrink-0">history_edu</span>
-                  {!collapsed && <span className="truncate">CMP&apos;nin Yolculuğu</span>}
-                </button>
-                {user.globalRole !== 'external_collaborator' && (
-                  <button
-                    type="button"
-                    onMouseEnter={() => prefetchSection('roadmap')}
-                    onFocus={() => prefetchSection('roadmap')}
-                    onClick={() => navigateToSection('roadmap')}
-                    title={collapsed ? 'CMP OS Yol Haritası' : undefined}
-                    className={`w-full flex items-center ${
-                      collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-                    } rounded-xl text-xs font-semibold transition-all cmp-interactive cursor-pointer ${
-                      route.section === 'roadmap'
-                        ? 'bg-[#004AC6] text-white shadow-xs'
-                        : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[18px] shrink-0">alt_route</span>
-                    {!collapsed && <span className="truncate">CMP OS Yol Haritası</span>}
-                  </button>
-                )}
-              </div>
+                  {v4Access.canAccessParantez && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => prefetchSection('parantez')}
+                      onClick={() => navigateToSection('parantez')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
+                        route.section === 'parantez'
+                          ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                          : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[17px]">account_balance</span>
+                      <span className="truncate">Parantez Derneği</span>
+                    </button>
+                  )}
+                  {v4Access.ventureCount > 0 && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => prefetchSection('ventures')}
+                      onClick={() => navigateToSection('ventures')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
+                        route.section === 'ventures'
+                          ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                          : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[17px]">rocket_launch</span>
+                      <span className="truncate">Girişimler</span>
+                    </button>
+                  )}
+                  {(v4Access.canAccessCmpLegal || v4Access.canAccessParantezLegal) && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => prefetchSection('legal')}
+                      onClick={() => navigateToSection('legal')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
+                        route.section === 'legal'
+                          ? 'bg-[#004AC6]/10 text-[#004AC6] dark:text-blue-300 font-semibold'
+                          : 'text-[#434655] dark:text-slate-300 hover:bg-[#F3F3F3] dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[17px]">balance</span>
+                      <span className="truncate">Hukuk</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1273,14 +1335,14 @@ export default function App() {
               </span>
             </button>
 
-            {!isAdvisory && (
+            {!isAdvisory && !isScopedExternal && (
               <button
                 type="button"
-                onClick={handleQuickCreateTask}
+                onClick={handleOpenGlobalCreate}
                 className="h-9 px-3.5 rounded-xl bg-[#004AC6] hover:bg-[#003EA6] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-xs cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[17px]">add</span>
-                <span className="hidden sm:inline">Yeni Görev</span>
+                <span className="hidden sm:inline">Oluştur</span>
               </button>
             )}
 
@@ -1384,7 +1446,7 @@ export default function App() {
               >
                 <Suspense fallback={<WorkspaceSkeleton />}>
               {isAdvisory &&
-              !['overview', 'calendar', 'announcements', 'knowledge', 'journey', 'roadmap', 'settings'].includes(
+              !['overview', 'calendar', 'announcements', 'knowledge', 'journey', 'settings'].includes(
                 route.section,
               ) ? (
                 <div className="bg-white dark:bg-[#111622] border border-[#E8E8E8] dark:border-slate-800 rounded-2xl p-8 text-center space-y-3 max-w-xl mx-auto my-6">
@@ -1393,7 +1455,7 @@ export default function App() {
                     Bağımsız Danışma Kurulu Erişim Sınırı
                   </h2>
                   <p className="text-sm text-[#434655] dark:text-slate-400">
-                    Bağımsız Danışma Kurulu hesapları Sanat Koordinatörlüğü ve kurum içi operasyon ekranlarına erişemez. Resmi duyurular, ortak takvim ve bilgi bankası üzerinden çalışmalarınızı takip edebilirsiniz.
+                    Bağımsız Danışma Kurulu hesapları iç operasyon ekranlarına erişemez. Resmi duyurular, ortak takvim ve bilgi bankası üzerinden çalışmalarınızı takip edebilirsiniz.
                   </p>
                   <button
                     type="button"
@@ -1406,14 +1468,23 @@ export default function App() {
               ) : (
                 <>
               {route.section === 'overview' && (
-                <OverviewDashboard
-                  user={user}
-                  dashboardPersona={authContext.dashboardPersona}
-                  units={units}
-                  users={users}
-                  onNavigatePath={navigateToPath}
-                  onTasksChanged={() => void refreshCoreData(false)}
-                />
+                isScopedExternal && authContext.defaultRoute === '/legal' ? (
+                  <LegalCounselWorkspace
+                    canAccessParantezLegal={v4Access.canAccessParantezLegal}
+                    canAccessCmpLegal={v4Access.canAccessCmpLegal}
+                  />
+                ) : isScopedExternal && authContext.defaultRoute === '/ventures' ? (
+                  <VenturesWorkspace />
+                ) : (
+                  <OverviewDashboard
+                    user={user}
+                    dashboardPersona={authContext.dashboardPersona}
+                    units={units}
+                    users={users}
+                    onNavigatePath={navigateToPath}
+                    onTasksChanged={() => void refreshCoreData(false)}
+                  />
+                )
               )}
 
               {route.section === 'unit' && route.unitSlug && (
@@ -1434,6 +1505,14 @@ export default function App() {
                 <ConnectWorkspace currentUser={user} users={users} units={units} />
               )}
 
+              {route.section === 'projects' && (
+                <ProjectsEventsSurveysWorkspace mode="projects" units={units} />
+              )}
+
+              {route.section === 'events' && (
+                <ProjectsEventsSurveysWorkspace mode="events" units={units} />
+              )}
+
               {(route.section === 'tasks' || WORKS_SECTIONS.has(route.section)) && (
                 <TasksWorkspace
                   currentUser={user}
@@ -1444,17 +1523,13 @@ export default function App() {
                   triggerNewModal={newTaskSignal}
                   initialMainTab={WORKS_SECTIONS.has(route.section) ? 'works' : 'tasks'}
                   initialWorksSubTab={
-                    route.section === 'projects'
-                      ? 'projects'
-                      : route.section === 'events'
-                        ? 'events'
-                        : route.section === 'funding'
-                          ? 'funding'
-                          : route.section === 'open_calls'
-                            ? 'open_calls'
-                            : route.section === 'production_lifecycle'
-                              ? 'productions'
-                              : 'all'
+                    route.section === 'funding'
+                      ? 'funding'
+                      : route.section === 'open_calls'
+                        ? 'open_calls'
+                        : route.section === 'production_lifecycle'
+                          ? 'productions'
+                          : 'all'
                   }
                   onTasksChanged={() => void refreshCoreData(false)}
                   onNavigatePath={navigateToPath}
@@ -1474,8 +1549,6 @@ export default function App() {
               {route.section === 'journey' && (
                 <CmpJourneyWorkspace onNavigatePath={navigateToPath} />
               )}
-
-              {route.section === 'roadmap' && <CmpRoadmapWorkspace />}
 
               {route.section === 'calendar' && (
                 <CalendarWorkspace units={units} isExecutive={isExec} onNavigatePath={navigateToPath} />
@@ -1707,6 +1780,20 @@ export default function App() {
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onNavigatePath={navigateToPath}
+      />
+
+      <GlobalCreateModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        currentUser={user}
+        units={units}
+        users={users}
+        canCreateOperational={isExec || isCoordinator || isUnitResponsible}
+        canPublishAnnouncement={isExec || isCoordinator}
+        onCreated={(path) => {
+          void refreshCoreData(false);
+          if (path) navigateToPath(path);
+        }}
       />
 
       {/* Non-dismissible Forced Password Update Gate */}

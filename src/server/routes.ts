@@ -21,6 +21,7 @@ import { createBoardVotingRouter } from './routes/boardVotingRoutes.ts';
 import { createUnifiedApprovalsRouter } from './routes/unifiedApprovalsRoutes.ts';
 import { createStage10ExpansionRouter } from './routes/stage10ExpansionRoutes.ts';
 import { createV4EcosystemRouter } from './routes/v4EcosystemRoutes.ts';
+import { createV41OperationsRouter } from './routes/v41OperationsRoutes.ts';
 
 export function createApiRouter(): Router {
   const router = Router();
@@ -47,6 +48,7 @@ export function createApiRouter(): Router {
   router.use(createJourneyRoadmapRouter());
   router.use(createStage10ExpansionRouter());
   router.use(createV4EcosystemRouter());
+  router.use(createV41OperationsRouter());
   router.use(createSharedRouter());
 
   // Central async error handler for Express 4 API routes

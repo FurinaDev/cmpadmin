@@ -119,7 +119,9 @@ export function UnitWorkspaceView({
 
   const [newHrName, setNewHrName] = useState('');
   const [newHrEmail, setNewHrEmail] = useState('');
-  const [newHrTargetUnit, setNewHrTargetUnit] = useState(allUnits[0]?.slug || 'kurumsal-iletisim');
+  const [newHrTargetUnit, setNewHrTargetUnit] = useState(
+    allUnits.find((u) => u.isActive)?.slug || '',
+  );
   const [newHrRole, setNewHrRole] = useState('');
   const [newHrNotes, setNewHrNotes] = useState('');
   const [hrDecisionNotes, setHrDecisionNotes] = useState<Record<number, string>>({});
@@ -320,7 +322,7 @@ export function UnitWorkspaceView({
       body: {
         applicantName: newHrName,
         applicantEmail: newHrEmail,
-        targetUnitSlug: newHrTargetUnit || 'kurumsal-iletisim',
+        targetUnitSlug: newHrTargetUnit || allUnits.find((u) => u.isActive)?.slug || '',
         roleInterest: newHrRole,
         notes: newHrNotes,
       },
@@ -349,7 +351,8 @@ export function UnitWorkspaceView({
     setHrError(null);
     setHrOnboardBusyId(app.id);
     try {
-      const targetSlug = hrOnboardUnits[app.id] || app.targetUnitSlug || 'kurumsal-iletisim';
+      const targetSlug =
+        hrOnboardUnits[app.id] || app.targetUnitSlug || allUnits.find((u) => u.isActive)?.slug || '';
       const res = await apiRequest<{ createdTasks?: { code: string }[]; accountCreated?: boolean }>(
         `/unit-modules/hr/applications/${app.id}/onboard`,
         {
@@ -1128,13 +1131,13 @@ export function UnitWorkspaceView({
                   onChange={(e) => setNewHrTargetUnit(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-[#0D1117] border border-[#E2E8F0] dark:border-slate-700 rounded-xl"
                 >
-                  {(allUnits.length > 0 ? allUnits : [{ id: 0, slug: 'kurumsal-iletisim', name: 'Kurumsal İletişim Koordinatörlüğü' }]).map(
-                    (u) => (
+                  {allUnits
+                    .filter((u) => u.isActive)
+                    .map((u) => (
                       <option key={u.slug} value={u.slug}>
                         {u.name}
                       </option>
-                    ),
-                  )}
+                    ))}
                 </select>
               </div>
               <input
@@ -1270,20 +1273,24 @@ export function UnitWorkspaceView({
                             <div className="flex flex-wrap items-center gap-2">
                               <select
                                 aria-label={`${app.applicantName} atanacak birim`}
-                                value={hrOnboardUnits[app.id] ?? app.targetUnitSlug ?? 'kurumsal-iletisim'}
+                                value={
+                                  hrOnboardUnits[app.id] ??
+                                  app.targetUnitSlug ??
+                                  allUnits.find((u) => u.isActive)?.slug ??
+                                  ''
+                                }
                                 onChange={(e) =>
                                   setHrOnboardUnits((prev) => ({ ...prev, [app.id]: e.target.value }))
                                 }
                                 className="px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs"
                               >
-                                {(allUnits.length > 0
-                                  ? allUnits.filter((u) => u.isActive)
-                                  : [{ id: 0, slug: 'kurumsal-iletisim', name: 'Kurumsal İletişim Koordinatörlüğü' }]
-                                ).map((u) => (
-                                  <option key={u.slug} value={u.slug}>
-                                    {u.name}
-                                  </option>
-                                ))}
+                                {allUnits
+                                  .filter((u) => u.isActive)
+                                  .map((u) => (
+                                    <option key={u.slug} value={u.slug}>
+                                      {u.name}
+                                    </option>
+                                  ))}
                               </select>
                               <button
                                 type="button"

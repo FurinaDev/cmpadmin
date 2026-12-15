@@ -34,6 +34,10 @@ export function isUnitCoordinator(actorId: number, unitId: number, snapshot: Gov
   return snapshot.activeCoordinators.some((c) => c.unitId === unitId && c.userId === actorId);
 }
 
+export function isUnitResponsible(actorId: number, unitId: number, snapshot: GovernanceSnapshot): boolean {
+  return snapshot.activeResponsibles.some((r) => r.unitId === unitId && r.userId === actorId);
+}
+
 export function getUserUnitIds(actorId: number, snapshot: GovernanceSnapshot): Set<number> {
   const ids = new Set<number>();
   for (const c of snapshot.activeCoordinators) {
@@ -925,10 +929,17 @@ export function canAccessVenture(
 ): boolean {
   if (actor.globalRole === 'general_artistic_director') return true;
   if (actor.globalRole === 'advisory_board') return false;
-  if (actor.globalRole === 'secretary_general') {
-    return true;
-  }
-  return hasEntityRole(memberships, ventureSlug, ['founder', 'lead', 'member', 'advisor']);
+  // CMP OS v4.1: Secretary General does NOT implicitly access all/new ventures;
+  // explicit active entity_memberships (e.g. SanatSahnede, OyunEkipman.com) are required.
+  return hasEntityRole(memberships, ventureSlug, [
+    'founder',
+    'lead',
+    'operations',
+    'project',
+    'member',
+    'finance',
+    'advisor',
+  ]);
 }
 
 export function canManageVenture(
@@ -938,7 +949,280 @@ export function canManageVenture(
 ): boolean {
   if (actor.globalRole === 'general_artistic_director') return true;
   if (actor.globalRole === 'advisory_board') return false;
-  return hasEntityRole(memberships, ventureSlug, ['founder', 'lead']);
+  return hasEntityRole(memberships, ventureSlug, ['founder', 'lead', 'operations']);
+}
+
+export function canAssignVentureRole(
+  actor: GovernanceActor,
+  targetRoleKey: string,
+  ventureSlug: string,
+  memberships: EntityMembershipLite[],
+): ValidationResult {
+  if (actor.globalRole === 'general_artistic_director') return { allowed: true };
+  const cleanRole = String(targetRoleKey || '').trim().toLowerCase();
+  if (cleanRole === 'founder') {
+    return {
+      allowed: false,
+      reason: 'Kurucu (founder) yetkisi yalnızca Kurucu / Genel Sanat Yönetmeni tarafından atanabilir.',
+    };
+  }
+  if (!hasEntityRole(memberships, ventureSlug, ['founder', 'lead'])) {
+    return {
+      allowed: false,
+      reason: 'Bu girişimde ekip üyesi ve rol atama yetkisi yalnızca Kurucu ve Girişim Liderine aittir.',
+    };
+  }
+  return { allowed: true };
+}
+
+export type UnitAction =
+  | 'view'
+  | 'create'
+  | 'edit'
+  | 'delete'
+  | 'assign'
+  | 'publish'
+  | 'approve'
+  | 'delegate'
+  | 'report';
+
+/**
+ * CMP OS v4.1 — Action-Based Server-Side Unit Permission Matrix:
+ * Plain unit membership (`isMember`) grants `view` and `report` (own progress/feedback),
+ * and NEVER automatically grants official publish, project/event mutation, management meeting creation,
+ * task assignment to others, or delegation powers.
+ */
+export function canPerformUnitAction(
+  ctx: AuthzContext,
+  unitId: number | null,
+  action: UnitAction,
+): ValidationResult {
+  if (ctx.actor.globalRole === 'advisory_board' || ctx.actor.globalRole === 'external_collaborator') {
+    return { allowed: false, reason: 'Bu birim işlemine erişim yetkiniz bulunmamaktadır.' };
+  }
+  if (isExecutive(ctx.actor)) {
+    return { allowed: true };
+  }
+  if (unitId === null) {
+    return { allowed: false, reason: 'Kurum geneli bu işlem yalnızca üst yönetim tarafından yapılabilir.' };
+  }
+  const eff = getEffectiveUnitPermissions(ctx.actor, unitId, ctx.snapshot);
+  if (eff.isCoordinator) {
+    return { allowed: true };
+  }
+  if (action === 'view') {
+    return eff.isMember || eff.isResponsible
+      ? { allowed: true }
+      : { allowed: false, reason: 'Bu birimi görüntüleme yetkiniz bulunmamaktadır.' };
+  }
+  if (action === 'report') {
+    return eff.isMember || eff.isResponsible
+      ? { allowed: true }
+      : { allowed: false, reason: 'Bu birime geri bildirim/rapor gönderme yetkiniz bulunmamaktadır.' };
+  }
+  if (eff.isResponsible) {
+    const permMap: Partial<Record<UnitAction, DelegatedPermissionKey[]>> = {
+      create: ['create_tasks', 'create_calendar', 'create_meetings'],
+      edit: ['edit_tasks', 'edit_minutes'],
+      assign: ['assign_tasks'],
+      publish: ['publish_announcements'],
+      report: ['prepare_reports'],
+    };
+    const required = permMap[action] || [];
+    if (required.some((k) => eff.permissions.has(k))) {
+      return { allowed: true };
+    }
+  }
+  return {
+    allowed: false,
+    reason:
+      action === 'publish'
+        ? 'Resmi duyuru veya yayın işlemi yalnızca Birim Koordinatörü, yetkili Sorumlu veya Yürütme tarafından yapılabilir.'
+        : 'Bu yönetim veya düzenleme işlemi için birim yetkiniz bulunmamaktadır.',
+  };
+}
+
+export interface LandingExperience {
+  dashboardPersona:
+    | 'general_artistic_director'
+    | 'secretary_general'
+    | 'unit_coordinator'
+    | 'unit_responsible'
+    | 'unit_member'
+    | 'executive_board_member'
+    | 'ensemble_member'
+    | 'advisory_board'
+    | 'external_artist'
+    | 'legal_counsel'
+    | 'venture_lead'
+    | 'venture_member';
+  defaultRoute: string;
+  isExternalArtist: boolean;
+  legalScopes: LegalScope[];
+  accessibleVentureSlugs: string[];
+}
+
+/**
+ * CMP OS v4.1 — Entity-First Post-Login Routing Resolver:
+ * Prevents Legal Counsels (`legal_counsel_parantez`, `legal_counsel_cmp`) and Venture/Parantez
+ * specialists from ever being misrouted into the External Artist Portal.
+ */
+export function resolveUserLandingExperience(
+  ctx: AuthzContext,
+  memberships: EntityMembershipLite[],
+  allVentureSlugs: string[] = ['sanatsahnede', 'oyunekipman'],
+): LandingExperience {
+  const activeMemberships = memberships.filter((m) => m.status === 'active');
+  const legalScopes: LegalScope[] = [];
+  if (canAccessLegalScope(ctx.actor, 'parantez_legal', activeMemberships)) legalScopes.push('parantez_legal');
+  if (canAccessLegalScope(ctx.actor, 'cmp_legal', activeMemberships)) legalScopes.push('cmp_legal');
+
+  const ventureMemberships = activeMemberships.filter(
+    (m) => m.entitySlug !== 'cmp' && m.entitySlug !== 'parantez',
+  );
+  const accessibleVentureSlugs = allVentureSlugs.filter((slug) =>
+    canAccessVenture(ctx.actor, slug, activeMemberships),
+  );
+  for (const vm of ventureMemberships) {
+    if (!accessibleVentureSlugs.includes(vm.entitySlug)) {
+      accessibleVentureSlugs.push(vm.entitySlug);
+    }
+  }
+
+  const role = ctx.actor.globalRole;
+  const isCoord = ctx.snapshot.activeCoordinators.some((c) => c.userId === ctx.actor.id);
+  const isResp = ctx.snapshot.activeResponsibles.some((r) => r.userId === ctx.actor.id);
+  const isUnitMem = getUserUnitIds(ctx.actor.id, ctx.snapshot).size > 0;
+  const isAppointedBoard = Boolean(
+    ctx.snapshot.executiveBoardMembers?.some((m) => m.userId === ctx.actor.id),
+  );
+
+  // 1. Executives
+  if (role === 'general_artistic_director') {
+    return {
+      dashboardPersona: 'general_artistic_director',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (role === 'secretary_general') {
+    return {
+      dashboardPersona: 'secretary_general',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+
+  // 2. Specialized external/entity roles checked BEFORE Artist Portal fallback!
+  const hasLegalCounselRole = activeMemberships.some(
+    (m) => m.roleKey === 'legal_counsel_parantez' || m.roleKey === 'legal_counsel_cmp',
+  );
+  if (hasLegalCounselRole && !isCoord && !isUnitMem) {
+    return {
+      dashboardPersona: 'legal_counsel',
+      defaultRoute: '/legal',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+
+  if (role === 'external_collaborator') {
+    if (ventureMemberships.length > 0) {
+      const isLead = ventureMemberships.some((m) => m.roleKey === 'founder' || m.roleKey === 'lead');
+      return {
+        dashboardPersona: isLead ? 'venture_lead' : 'venture_member',
+        defaultRoute: '/ventures',
+        isExternalArtist: false,
+        legalScopes,
+        accessibleVentureSlugs,
+      };
+    }
+    if (activeMemberships.some((m) => m.entitySlug === 'parantez')) {
+      return {
+        dashboardPersona: 'unit_member',
+        defaultRoute: '/parantez',
+        isExternalArtist: false,
+        legalScopes,
+        accessibleVentureSlugs,
+      };
+    }
+    return {
+      dashboardPersona: 'external_artist',
+      defaultRoute: '/artist-portal',
+      isExternalArtist: true,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+
+  // 3. Internal institutional personas
+  if (role === 'advisory_board') {
+    return {
+      dashboardPersona: 'advisory_board',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (role === 'ensemble_only') {
+    return {
+      dashboardPersona: 'ensemble_member',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (isCoord) {
+    return {
+      dashboardPersona: 'unit_coordinator',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (isResp) {
+    return {
+      dashboardPersona: 'unit_responsible',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (isAppointedBoard) {
+    return {
+      dashboardPersona: 'executive_board_member',
+      defaultRoute: '/dashboard',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  if (!isUnitMem && ventureMemberships.length > 0) {
+    const isLead = ventureMemberships.some((m) => m.roleKey === 'founder' || m.roleKey === 'lead');
+    return {
+      dashboardPersona: isLead ? 'venture_lead' : 'venture_member',
+      defaultRoute: '/ventures',
+      isExternalArtist: false,
+      legalScopes,
+      accessibleVentureSlugs,
+    };
+  }
+  return {
+    dashboardPersona: 'unit_member',
+    defaultRoute: '/dashboard',
+    isExternalArtist: false,
+    legalScopes,
+    accessibleVentureSlugs,
+  };
 }
 
 /**

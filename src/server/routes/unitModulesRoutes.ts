@@ -6,6 +6,7 @@ import {
   canAccessUnitMailbox,
   canAccessUnitWorkspace,
   canCreateTaskInUnit,
+  canPerformUnitAction,
   isExecutive,
   isUnitCoordinator,
 } from '../../domain/authorization.ts';
@@ -186,10 +187,8 @@ export function createUnitModulesRouter(): Router {
       return res.status(400).json({ error: 'Proje başlığı zorunludur.' });
     }
     const numericUnitId = unitId ? Number(unitId) : await getUnitIdBySlugAsync('proje-yonetimi');
-    const canWrite =
-      isExecutive(req.user!) ||
-      (numericUnitId !== null && canAccessUnitWorkspace(req.authz!, numericUnitId));
-    if (!canWrite) return res.status(403).json({ error: 'Proje oluşturma yetkiniz bulunmamaktadır.' });
+    const createCheck = canPerformUnitAction(req.authz!, numericUnitId, 'create');
+    if (!createCheck.allowed) return res.status(403).json({ error: createCheck.reason });
 
     const countRow = await dbClient.get<{ c: number }>('SELECT COUNT(*) AS c FROM projects');
     const code = `PRJ-${new Date().getFullYear()}-${String(Number(countRow?.c || 0) + 1).padStart(2, '0')}`;
@@ -228,8 +227,13 @@ export function createUnitModulesRouter(): Router {
       [id],
     );
     if (!existing) return res.status(404).json({ error: 'Proje bulunamadı.' });
-    if (!isExecutive(req.user!) && (!existing.unitId || !canAccessUnitWorkspace(req.authz!, Number(existing.unitId)))) {
-      return res.status(403).json({ error: 'Bu projeyi güncelleme yetkiniz bulunmamaktadır.' });
+    const editCheck = canPerformUnitAction(
+      req.authz!,
+      existing.unitId !== null ? Number(existing.unitId) : null,
+      'edit',
+    );
+    if (!editCheck.allowed) {
+      return res.status(403).json({ error: editCheck.reason });
     }
 
     const { status, budgetTotal, budgetSpent, impactNotes, evidenceSummary } = req.body ?? {};
@@ -557,10 +561,8 @@ export function createUnitModulesRouter(): Router {
     if (!title || !eventDate) return res.status(400).json({ error: 'Etkinlik başlığı ve tarihi zorunludur.' });
 
     const numericUnitId = unitId ? Number(unitId) : await getUnitIdBySlugAsync('etkinlik-yonetimi');
-    const canWrite =
-      isExecutive(req.user!) ||
-      (numericUnitId !== null && canAccessUnitWorkspace(req.authz!, numericUnitId));
-    if (!canWrite) return res.status(403).json({ error: 'Etkinlik oluşturma yetkiniz bulunmamaktadır.' });
+    const createCheck = canPerformUnitAction(req.authz!, numericUnitId, 'create');
+    if (!createCheck.allowed) return res.status(403).json({ error: createCheck.reason });
 
     let resolvedProjectId: number | null = null;
     if (projectId !== undefined && projectId !== null && projectId !== '') {
@@ -604,8 +606,9 @@ export function createUnitModulesRouter(): Router {
     );
     if (!existing) return res.status(404).json({ error: 'Etkinlik bulunamadı.' });
     const evUnitId = existing.unitId !== null ? Number(existing.unitId) : null;
-    if (!isExecutive(req.user!) && (!evUnitId || !canAccessUnitWorkspace(req.authz!, evUnitId))) {
-      return res.status(403).json({ error: 'Bu etkinliği güncelleme yetkiniz bulunmamaktadır.' });
+    const editCheck = canPerformUnitAction(req.authz!, evUnitId, 'edit');
+    if (!editCheck.allowed) {
+      return res.status(403).json({ error: editCheck.reason });
     }
 
     const {

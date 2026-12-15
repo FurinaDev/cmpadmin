@@ -174,8 +174,49 @@ export type DashboardPersona =
   | 'unit_coordinator'
   | 'unit_responsible'
   | 'unit_member'
+  | 'executive_board_member'
   | 'ensemble_member'
-  | 'advisory_board';
+  | 'advisory_board'
+  | 'external_artist'
+  | 'legal_counsel'
+  | 'venture_lead'
+  | 'venture_member';
+
+export type UnitOperationalStatus =
+  | 'active_production'
+  | 'planning'
+  | 'awaiting_assignment'
+  | 'needs_support'
+  | 'quiet';
+
+export const UNIT_OPERATIONAL_STATUS_LABELS: Record<UnitOperationalStatus, string> = {
+  active_production: 'Aktif üretim',
+  planning: 'Planlama',
+  awaiting_assignment: 'Atama bekliyor',
+  needs_support: 'Desteğe ihtiyaç var',
+  quiet: 'Sakin dönem',
+};
+
+export type TaskWorkflowStage =
+  | 'inbox'
+  | 'awaiting_assignment'
+  | 'assigned'
+  | 'in_progress'
+  | 'feedback_requested'
+  | 'blocked'
+  | 'pending_approval'
+  | 'completed';
+
+export const TASK_WORKFLOW_STAGE_LABELS: Record<TaskWorkflowStage, string> = {
+  inbox: 'Gelen kutusunda',
+  awaiting_assignment: 'Atama bekliyor',
+  assigned: 'Atandı',
+  in_progress: 'Üzerinde çalışılıyor',
+  feedback_requested: 'Geri bildirim bekleniyor',
+  blocked: 'Engellendi',
+  pending_approval: 'Onay bekliyor',
+  completed: 'Tamamlandı',
+};
 
 export type AccountStatus = 'active' | 'frozen' | 'archived';
 
@@ -224,6 +265,8 @@ export interface UnitRecord {
   isFutureTemplate: boolean;
   enabledModules: string[];
   sortOrder: number;
+  operationalStatus?: UnitOperationalStatus;
+  operationalStatusNote?: string;
   coordinator: UnitOfficeAssignment | null;
   responsible: UnitOfficeAssignment | null;
   memberCount: number;
@@ -253,6 +296,16 @@ export interface TaskRecord {
   title: string;
   description: string;
   status: TaskStatus;
+  workflowStage?: TaskWorkflowStage;
+  sourceRole?: string;
+  delegatedBy?: number | null;
+  delegatedByName?: string | null;
+  feedbackRequestedAt?: string;
+  feedbackRequestNote?: string;
+  feedbackSubmittedAt?: string;
+  feedbackResponse?: string;
+  entitySlug?: string;
+  visibilityScope?: 'institutional' | 'team' | 'private';
   priority: TaskPriority;
   unitId: number | null;
   unitName?: string | null;

@@ -2007,7 +2007,7 @@ export const MIGRATIONS: Migration[] = [
            'Sanatçılar, mekanlar ve etkinlik organizatörleri için dijital ekosistem ve etkileşim platformu.',
            'Sanat üreticileri ile sahne ve izleyici arasındaki erişim engellerini azaltan sürdürülebilir dijital altyapı.',
            'dogrulama', 1),
-          ('oyunekipman', 'OyuneKipman.com', 'venture', 'pre_incorporation',
+          ('oyunekipman', 'OyunEkipman.com', 'venture', 'pre_incorporation',
            'Oyuncu ekipmanları, inceleme ve topluluk odaklı B2C/C2C ticari girişim ve espor ekosistemi.',
            'Güvenilir ekipman keşfi, topluluk rehberliği ve ticaret deneyimi sunan dijital platform.',
            'dogrulama', 1);
@@ -2325,6 +2325,146 @@ export const MIGRATIONS: Migration[] = [
         }
         if (!hasColumn(db, 'events', 'rider_share_token')) {
           db.exec(`ALTER TABLE events ADD COLUMN rider_share_token TEXT NOT NULL DEFAULT ''`);
+        }
+      }
+    },
+  },
+  {
+    version: '015_v410_ux_operations_redesign',
+    description:
+      'CMP OS v4.1.0: OyunEkipman.com naming fix, unit operational status for CMP Pulse, extended task workflow & feedback chain, unit opportunities & controlled interest requests, SG operational reports, and non-blocking Quick Capture idempotency/AI enrichment fields',
+    up: (db) => {
+      const hasTable = (table: string) =>
+        Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+
+      if (hasTable('entities')) {
+        db.exec(`UPDATE entities SET name = 'OyunEkipman.com' WHERE slug = 'oyunekipman'`);
+      }
+
+      if (hasTable('units')) {
+        const unitCols: [string, string][] = [
+          ['operational_status', "TEXT NOT NULL DEFAULT 'planning'"],
+          ['operational_status_note', "TEXT NOT NULL DEFAULT ''"],
+          ['operational_status_updated_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'],
+          ['operational_status_updated_at', "TEXT NOT NULL DEFAULT ''"],
+        ];
+        for (const [col, def] of unitCols) {
+          if (!hasColumn(db, 'units', col)) {
+            db.exec(`ALTER TABLE units ADD COLUMN ${col} ${def}`);
+          }
+        }
+      }
+
+      if (hasTable('tasks')) {
+        const taskCols: [string, string][] = [
+          ['workflow_stage', "TEXT NOT NULL DEFAULT 'assigned'"],
+          ['source_role', "TEXT NOT NULL DEFAULT ''"],
+          ['delegated_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'],
+          ['feedback_requested_at', "TEXT NOT NULL DEFAULT ''"],
+          ['feedback_request_note', 'TEXT'],
+          ['feedback_submitted_at', "TEXT NOT NULL DEFAULT ''"],
+          ['feedback_response', 'TEXT'],
+          ['entity_slug', "TEXT NOT NULL DEFAULT 'cmp'"],
+          ['visibility_scope', "TEXT NOT NULL DEFAULT 'team'"],
+        ];
+        for (const [col, def] of taskCols) {
+          if (!hasColumn(db, 'tasks', col)) {
+            db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${def}`);
+          }
+        }
+      }
+
+      if (hasTable('executive_directives')) {
+        const dirCols: [string, string][] = [
+          ['idempotency_key', 'TEXT'],
+          ['ai_status', "TEXT NOT NULL DEFAULT 'skipped'"],
+          ['ai_suggestions_json', 'TEXT'],
+          ['attachment_url', "TEXT NOT NULL DEFAULT ''"],
+        ];
+        for (const [col, def] of dirCols) {
+          if (!hasColumn(db, 'executive_directives', col)) {
+            db.exec(`ALTER TABLE executive_directives ADD COLUMN ${col} ${def}`);
+          }
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_exec_dir_idem ON executive_directives(idempotency_key)`);
+      }
+
+      if (hasTable('quick_capture_items')) {
+        const qcCols: [string, string][] = [
+          ['idempotency_key', 'TEXT'],
+          ['ai_status', "TEXT NOT NULL DEFAULT 'skipped'"],
+          ['ai_suggestions_json', 'TEXT'],
+          ['attachment_url', "TEXT NOT NULL DEFAULT ''"],
+        ];
+        for (const [col, def] of qcCols) {
+          if (!hasColumn(db, 'quick_capture_items', col)) {
+            db.exec(`ALTER TABLE quick_capture_items ADD COLUMN ${col} ${def}`);
+          }
+        }
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_qci_idem ON quick_capture_items(idempotency_key)`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS unit_opportunities (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+          entity_slug TEXT NOT NULL DEFAULT 'cmp',
+          title TEXT NOT NULL,
+          description TEXT,
+          slots_needed INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'filled', 'closed')),
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_uo_status ON unit_opportunities(status, unit_id);
+
+        CREATE TABLE IF NOT EXISTS opportunity_interests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          opportunity_id INTEGER NOT NULL REFERENCES unit_opportunities(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          note TEXT,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined')),
+          reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          reviewed_at TEXT NOT NULL DEFAULT '',
+          linked_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(opportunity_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS operational_reports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          period_type TEXT NOT NULL DEFAULT 'weekly' CHECK (period_type IN ('daily', 'weekly', 'monthly')),
+          title TEXT NOT NULL,
+          summary_text TEXT,
+          metrics_json TEXT,
+          ai_summary TEXT,
+          sent_to_founder INTEGER NOT NULL DEFAULT 0,
+          sent_at TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+
+      // Grant existing active Secretary General account(s) explicit revocable memberships on SanatSahnede & OyunEkipman.com ONLY
+      if (hasTable('users') && hasTable('entities') && hasTable('entity_memberships')) {
+        const sgCols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+        if (sgCols.includes('global_role') && sgCols.includes('is_active')) {
+          const sgUsers = db
+            .prepare("SELECT id FROM users WHERE global_role = 'secretary_general' AND is_active = 1")
+            .all() as { id: number }[];
+          const ventures = db
+            .prepare("SELECT id FROM entities WHERE slug IN ('sanatsahnede', 'oyunekipman')")
+            .all() as { id: number }[];
+          const insStmt = db.prepare(
+            `INSERT OR IGNORE INTO entity_memberships (entity_id, user_id, role_key, title, status, joined_at)
+             VALUES (?, ?, 'operations', 'Girişim Koordinasyonu', 'active', date('now'))`,
+          );
+          for (const sg of sgUsers) {
+            for (const v of ventures) {
+              insStmt.run(v.id, sg.id);
+            }
+          }
         }
       }
     },

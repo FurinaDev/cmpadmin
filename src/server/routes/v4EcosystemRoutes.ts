@@ -16,6 +16,7 @@ import {
   canAccessSgDesk,
   canAccessUnitWorkspace,
   canAccessVenture,
+  canAssignVentureRole,
   canManageParantez,
   canManageVenture,
   getUserUnitIds,
@@ -294,11 +295,13 @@ export function createV4EcosystemRouter(): Router {
     );
     const entityId = Number(ins.lastInsertRowid);
 
-    // Assign creator as founder on the newly created entity
+    // Assign creator: Founder gets 'founder'; SG gets 'lead' (never founder)
+    const creatorRole = req.user!.globalRole === 'general_artistic_director' ? 'founder' : 'lead';
+    const creatorTitle = req.user!.globalRole === 'general_artistic_director' ? 'Kurucu' : 'Girişim Lideri';
     await dbClient.run(
       `INSERT INTO entity_memberships (entity_id, user_id, role_key, title, status, created_by)
-       VALUES (?, ?, 'founder', 'Kurucu', 'active', ?)`,
-      [entityId, req.user!.id, req.user!.id],
+       VALUES (?, ?, ?, ?, 'active', ?)`,
+      [entityId, req.user!.id, creatorRole, creatorTitle, req.user!.id],
     );
 
     await writeAuditLogAsync(req.user!, 'entity_created', 'entity', entityId, { slug: cleanSlug, name: cleanName, typeVal });
@@ -368,17 +371,27 @@ export function createV4EcosystemRouter(): Router {
       return res.status(400).json({ error: 'Kullanıcı ve rol seçimi zorunludur.' });
     }
 
+    if (entity.entity_type === 'venture') {
+      const roleCheck = canAssignVentureRole(req.user!, cleanRole, slug, actorMemberships);
+      if (!roleCheck.allowed) {
+        return res.status(403).json({ error: roleCheck.reason });
+      }
+    } else if (cleanRole === 'founder' && req.user!.globalRole !== 'general_artistic_director') {
+      return res.status(403).json({ error: 'Kurucu rolü yalnızca Kurucu tarafından atanabilir.' });
+    }
+
     const existing = await dbClient.get<{ id: number }>(
       'SELECT id FROM entity_memberships WHERE entity_id = ? AND user_id = ? AND role_key = ?',
       [entity.id, targetUserId, cleanRole],
     );
     if (existing) {
+      const nextStatus = req.body?.status === 'inactive' ? 'inactive' : 'active';
       await dbClient.run(
-        `UPDATE entity_memberships SET status = 'active', title = ?, organ_key = ? WHERE id = ?`,
-        [String(title || '').trim(), String(organKey || '').trim(), existing.id],
+        `UPDATE entity_memberships SET status = ?, title = COALESCE(NULLIF(?, ''), title), organ_key = COALESCE(NULLIF(?, ''), organ_key) WHERE id = ?`,
+        [nextStatus, String(title || '').trim(), String(organKey || '').trim(), existing.id],
       );
-      await writeAuditLogAsync(req.user!, 'entity_membership_updated', 'entity_membership', existing.id, { slug, targetUserId, cleanRole });
-      return res.json({ id: existing.id, updated: true });
+      await writeAuditLogAsync(req.user!, 'entity_membership_updated', 'entity_membership', existing.id, { slug, targetUserId, cleanRole, status: nextStatus });
+      return res.json({ id: existing.id, updated: true, status: nextStatus });
     }
 
     const ins = await dbClient.run(
@@ -817,7 +830,7 @@ export function createV4EcosystemRouter(): Router {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. VENTURES HUB (SanatSahnede, OyuneKipman.com & Dynamic Ventures + BMC)
+  // 3. VENTURES HUB (SanatSahnede, OyunEkipman.com & Dynamic Ventures + BMC)
   // ---------------------------------------------------------------------------
   router.get('/v4/ventures/:slug', requireAuth, async (req: AuthedRequest, res) => {
     const slug = String(req.params.slug || '').trim();
@@ -953,7 +966,7 @@ export function createV4EcosystemRouter(): Router {
   router.post('/v4/ventures/:slug/investors', requireAuth, async (req: AuthedRequest, res) => {
     const slug = String(req.params.slug || '').trim();
     const memberships = await getUserEntityMemberships(req.user!.id);
-    if (!canManageVenture(req.user!, slug, memberships) && req.user!.globalRole !== 'secretary_general') {
+    if (!canManageVenture(req.user!, slug, memberships)) {
       return res.status(403).json({ error: 'Yatırımcı kaydı ekleme yetkiniz yok.' });
     }
     const entity = await dbClient.get<{ id: number }>("SELECT id FROM entities WHERE slug = ? AND entity_type = 'venture'", [slug]);
@@ -983,7 +996,7 @@ export function createV4EcosystemRouter(): Router {
   router.post('/v4/ventures/:slug/finances', requireAuth, async (req: AuthedRequest, res) => {
     const slug = String(req.params.slug || '').trim();
     const memberships = await getUserEntityMemberships(req.user!.id);
-    if (!canManageVenture(req.user!, slug, memberships) && req.user!.globalRole !== 'secretary_general') {
+    if (!canManageVenture(req.user!, slug, memberships)) {
       return res.status(403).json({ error: 'Girişim mali kaydı ekleme yetkiniz yok.' });
     }
     const entity = await dbClient.get<{ id: number }>("SELECT id FROM entities WHERE slug = ? AND entity_type = 'venture'", [slug]);

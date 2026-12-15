@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Scale, ShieldAlert, Plus } from 'lucide-react';
+import { Scale, Plus } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 
 interface LegalCounselWorkspaceProps {
@@ -87,10 +87,10 @@ export function LegalCounselWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#1A1C1C] dark:text-white">
-            Hukuki Danışmanlık Çalışma Alanları
+            Hukuki Danışmanlık
           </h1>
           <p className="text-xs text-[#6B7280] dark:text-slate-400">
-            Parantez Hukuk ve CMP Hukuk dosyaları API düzeyinde sıkı biçimde ayrıştırılmıştır ve her erişim denetim kaydına alınır.
+            Yetkili olduğunuz hukuki dosyaları, sözleşmeleri ve tüzük incelemelerini yönetin.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -108,7 +108,7 @@ export function LegalCounselWorkspace({
               }`}
             >
               <Scale className="w-3.5 h-3.5" />
-              CMP Hukuk Alanı
+              CMP Hukuk
             </button>
           )}
           {canAccessParantezLegal && (
@@ -125,18 +125,10 @@ export function LegalCounselWorkspace({
               }`}
             >
               <Scale className="w-3.5 h-3.5" />
-              Parantez Hukuk Alanı
+              Parantez Hukuk
             </button>
           )}
         </div>
-      </div>
-
-      <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
-        <ShieldAlert className="w-4 h-4 shrink-0" />
-        <span>
-          {data?.disclaimer ||
-            'CMP OS hukuki belge ve süreç takip aracıdır; resmi hukuki danışmanlık yerine geçmez.'}
-        </span>
       </div>
 
       {error ? (

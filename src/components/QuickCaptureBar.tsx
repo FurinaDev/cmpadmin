@@ -24,7 +24,7 @@ const ENTITY_LABELS: Record<string, string> = {
   cmp: 'CMP',
   parantez: 'Parantez Derneği',
   sanatsahnede: 'SanatSahnede',
-  oyunekipman: 'OyuneKipman.com',
+  oyunekipman: 'OyunEkipman.com',
 };
 
 export function QuickCaptureBar({ actorRole, onCommitted, onNavigate }: QuickCaptureBarProps) {

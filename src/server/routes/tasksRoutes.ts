@@ -66,6 +66,15 @@ export function createTasksRouter(): Router {
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = await dbClient.query<any>(
       `SELECT t.id, t.code, t.title, t.description, t.status, t.priority,
+              COALESCE(t.workflow_stage, 'new') AS workflowStage,
+              t.source_role AS sourceRole,
+              t.delegated_by AS delegatedBy, du.full_name AS delegatedByName,
+              t.feedback_requested_at AS feedbackRequestedAt,
+              t.feedback_request_note AS feedbackRequestNote,
+              t.feedback_submitted_at AS feedbackSubmittedAt,
+              t.feedback_response AS feedbackResponse,
+              COALESCE(t.entity_slug, 'cmp') AS entitySlug,
+              COALESCE(t.visibility_scope, 'unit') AS visibilityScope,
               t.unit_id AS unitId, u.name AS unitName, u.slug AS unitSlug,
               t.project_id AS projectId, p.code AS projectCode, p.title AS projectTitle,
               t.project_name AS projectName,
@@ -90,6 +99,7 @@ export function createTasksRouter(): Router {
        LEFT JOIN board_resolutions br ON br.id = t.resolution_id
        JOIN users cu ON cu.id = t.creator_id
        LEFT JOIN users au ON au.id = t.assignee_id
+       LEFT JOIN users du ON du.id = t.delegated_by
        ${where}
        ORDER BY COALESCE(t.sort_order, 0) ASC,
                 CASE t.priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END,
@@ -109,6 +119,7 @@ export function createTasksRouter(): Router {
       .map((r) => ({
         ...r,
         id: Number(r.id),
+        delegatedBy: r.delegatedBy !== null && r.delegatedBy !== undefined ? Number(r.delegatedBy) : null,
         projectId: r.projectId !== null && r.projectId !== undefined ? Number(r.projectId) : null,
         projectCode: r.projectCode || null,
         projectTitle: r.projectTitle || null,
@@ -169,6 +180,15 @@ export function createTasksRouter(): Router {
     const taskId = Number(req.params.id);
     const task = await dbClient.get<any>(
       `SELECT t.id, t.code, t.title, t.description, t.status, t.priority,
+              COALESCE(t.workflow_stage, 'new') AS workflowStage,
+              t.source_role AS sourceRole,
+              t.delegated_by AS delegatedBy, du.full_name AS delegatedByName,
+              t.feedback_requested_at AS feedbackRequestedAt,
+              t.feedback_request_note AS feedbackRequestNote,
+              t.feedback_submitted_at AS feedbackSubmittedAt,
+              t.feedback_response AS feedbackResponse,
+              COALESCE(t.entity_slug, 'cmp') AS entitySlug,
+              COALESCE(t.visibility_scope, 'unit') AS visibilityScope,
               t.unit_id AS unitId, u.name AS unitName, u.slug AS unitSlug,
               t.project_id AS projectId, p.code AS projectCode, p.title AS projectTitle,
               t.project_name AS projectName,
@@ -189,6 +209,7 @@ export function createTasksRouter(): Router {
        LEFT JOIN board_resolutions br ON br.id = t.resolution_id
        JOIN users cu ON cu.id = t.creator_id
        LEFT JOIN users au ON au.id = t.assignee_id
+       LEFT JOIN users du ON du.id = t.delegated_by
        WHERE t.id = ?`,
       [taskId],
     );
@@ -379,14 +400,29 @@ export function createTasksRouter(): Router {
       const maxRow = await tx.get<{ m: number }>('SELECT COALESCE(MAX(id), 0) AS m FROM tasks');
       const generatedCode = buildTaskCode(Number(maxRow?.m || 0) + 1);
 
+      const derivedWorkflowStage =
+        req.body?.workflowStage ||
+        (status === 'completed'
+          ? 'completed'
+          : status === 'in_progress'
+            ? 'in_progress'
+            : status === 'under_review'
+              ? 'pending_approval'
+              : finalAssigneeId
+                ? 'assigned'
+                : 'new');
+
       const ins = await tx.run(
-        `INSERT INTO tasks (code, title, description, status, priority, unit_id, project_id, project_name, meeting_id, event_id, event_name, creator_id, assignee_id, start_date, due_date, due_date_locked, labels_json, is_cross_unit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (code, title, description, status, workflow_stage, source_role, delegated_by, priority, unit_id, project_id, project_name, meeting_id, event_id, event_name, creator_id, assignee_id, start_date, due_date, due_date_locked, labels_json, is_cross_unit, entity_slug, visibility_scope)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           generatedCode,
           String(title).trim(),
           String(description || '').trim(),
           status || 'planned',
+          derivedWorkflowStage,
+          String(req.body?.sourceRole || req.user!.globalRole),
+          req.body?.delegatedBy ? Number(req.body.delegatedBy) : req.user!.id,
           priority || 'normal',
           numericUnitId,
           resolvedProjectId,
@@ -401,6 +437,10 @@ export function createTasksRouter(): Router {
           dueDateLocked ? 1 : 0,
           JSON.stringify(Array.isArray(labels) ? labels : []),
           isCrossUnit ? 1 : 0,
+          String(req.body?.entitySlug || 'cmp').trim(),
+          ['private', 'unit', 'organization', 'entity'].includes(String(req.body?.visibilityScope))
+            ? String(req.body.visibilityScope)
+            : 'unit',
         ],
       );
 
@@ -602,11 +642,27 @@ export function createTasksRouter(): Router {
           ? null
           : undefined;
 
+    const nextWorkflowStage =
+      req.body?.workflowStage ||
+      (status === 'completed'
+        ? 'completed'
+        : status === 'in_progress'
+          ? 'in_progress'
+          : status === 'under_review'
+            ? 'pending_approval'
+            : status === 'cancelled'
+              ? 'archived'
+              : assigneeId && Number(assigneeId) !== existing.assigneeId
+                ? 'assigned'
+                : null);
+
     await dbClient.run(
       `UPDATE tasks
        SET title = COALESCE(?, title),
            description = COALESCE(?, description),
            status = COALESCE(?, status),
+           workflow_stage = COALESCE(?, workflow_stage),
+           delegated_by = CASE WHEN ? = 1 THEN ? ELSE delegated_by END,
            priority = COALESCE(?, priority),
            unit_id = CASE WHEN ? IS NOT NULL THEN ? ELSE unit_id END,
            project_id = CASE WHEN ? = 1 THEN ? ELSE project_id END,
@@ -627,6 +683,9 @@ export function createTasksRouter(): Router {
         title !== undefined ? String(title).trim() : null,
         description !== undefined ? String(description).trim() : null,
         status || null,
+        nextWorkflowStage,
+        assigneeId !== undefined && Number(assigneeId) !== existing.assigneeId ? 1 : 0,
+        req.user!.id,
         priority || null,
         unitId !== undefined ? 1 : null,
         unitId ? Number(unitId) : null,
@@ -880,6 +939,125 @@ export function createTasksRouter(): Router {
       content,
       createdAt: utcNowSql(),
     });
+  });
+
+  // v4.1: Request feedback from task assignee (Coordinator / Responsible / SG / Founder)
+  router.post('/tasks/:id/request-feedback', requireAuth, async (req: AuthedRequest, res) => {
+    const taskId = Number(req.params.id);
+    const existing = await dbClient.get<any>(
+      'SELECT id, code, title, unit_id AS unitId, creator_id AS creatorId, assignee_id AS assigneeId FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Görev bulunamadı.' });
+    const check = canMutateTask(
+      req.authz!,
+      {
+        unitId: existing.unitId !== null ? Number(existing.unitId) : null,
+        creatorId: Number(existing.creatorId),
+        assigneeId: existing.assigneeId !== null ? Number(existing.assigneeId) : null,
+      },
+      'full_edit',
+    );
+    if (!check.allowed) {
+      return res.status(403).json({ error: 'Geri bildirim isteme yetkiniz bulunmamaktadır.' });
+    }
+
+    const note = String(req.body?.note || 'Lütfen mevcut ilerleme ve tamamlanma durumu hakkında kısa geri bildirim paylaşın.').trim();
+    const nowSql = utcNowSql();
+    await dbClient.run(
+      `UPDATE tasks
+       SET workflow_stage = 'feedback_requested',
+           status = 'waiting',
+           feedback_requested_at = ?,
+           feedback_request_note = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [nowSql, note, nowSql, taskId],
+    );
+    await dbClient.run(
+      'INSERT INTO task_comments (task_id, author_id, content) VALUES (?, ?, ?)',
+      [taskId, req.user!.id, `[Geri Bildirim Talebi] ${note}`],
+    );
+
+    if (existing.assigneeId && Number(existing.assigneeId) !== req.user!.id) {
+      await createDedupedNotificationAsync({
+        userId: Number(existing.assigneeId),
+        category: 'task',
+        title: `Geri bildirim bekleniyor: ${existing.code}`,
+        message: `${existing.title} — ${note}`,
+        linkPath: '/tasks',
+        dedupeKey: `task:fb-req:${taskId}:${nowSql}`,
+      });
+    }
+    await writeAuditLogAsync(req.user!, 'task_feedback_requested', 'task', taskId, { code: existing.code });
+    res.json({ ok: true, workflowStage: 'feedback_requested', feedbackRequestedAt: nowSql });
+  });
+
+  // v4.1: Submit feedback on task (Assignee or authorized reviewer -> notifies delegator / creator / coordinator)
+  router.post('/tasks/:id/submit-feedback', requireAuth, async (req: AuthedRequest, res) => {
+    const taskId = Number(req.params.id);
+    const existing = await dbClient.get<any>(
+      'SELECT id, code, title, unit_id AS unitId, creator_id AS creatorId, delegated_by AS delegatedBy, assignee_id AS assigneeId FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    if (!existing) return res.status(404).json({ error: 'Görev bulunamadı.' });
+    const check = canMutateTask(
+      req.authz!,
+      {
+        unitId: existing.unitId !== null ? Number(existing.unitId) : null,
+        creatorId: Number(existing.creatorId),
+        assigneeId: existing.assigneeId !== null ? Number(existing.assigneeId) : null,
+      },
+      'status_update',
+    );
+    if (!check.allowed) {
+      return res.status(403).json({ error: 'Bu görev için geri bildirim gönderme yetkiniz bulunmamaktadır.' });
+    }
+
+    const responseText = String(req.body?.response || req.body?.content || '').trim();
+    if (responseText.length < 3) {
+      return res.status(400).json({ error: 'Lütfen geri bildirim metnini yazın.' });
+    }
+    const nextStage = req.body?.markCompleted ? 'completed' : 'pending_approval';
+    const nextStatus = req.body?.markCompleted ? 'completed' : 'under_review';
+    const nowSql = utcNowSql();
+
+    await dbClient.run(
+      `UPDATE tasks
+       SET workflow_stage = ?,
+           status = ?,
+           feedback_submitted_at = ?,
+           feedback_response = ?,
+           completed_at = CASE WHEN ? = 'completed' THEN ? ELSE completed_at END,
+           updated_at = ?
+       WHERE id = ?`,
+      [nextStage, nextStatus, nowSql, responseText, nextStatus, nowSql, nowSql, taskId],
+    );
+    await dbClient.run(
+      'INSERT INTO task_comments (task_id, author_id, content) VALUES (?, ?, ?)',
+      [taskId, req.user!.id, `[Geri Bildirim Yanıtı] ${responseText}`],
+    );
+
+    const recipients = new Set<number>();
+    if (existing.creatorId && Number(existing.creatorId) !== req.user!.id) recipients.add(Number(existing.creatorId));
+    if (existing.delegatedBy && Number(existing.delegatedBy) !== req.user!.id) recipients.add(Number(existing.delegatedBy));
+    if (existing.unitId) {
+      const coord = req.authz!.snapshot.activeCoordinators.find((c) => c.unitId === Number(existing.unitId));
+      if (coord && coord.userId !== req.user!.id) recipients.add(coord.userId);
+    }
+    for (const rid of recipients) {
+      await createDedupedNotificationAsync({
+        userId: rid,
+        category: 'task',
+        title: `Geri bildirim gönderildi: ${existing.code}`,
+        message: `${req.user!.fullName}: ${responseText.slice(0, 140)}`,
+        linkPath: '/tasks',
+        dedupeKey: `task:fb-sub:${taskId}:u${rid}:${nowSql}`,
+      });
+    }
+
+    await writeAuditLogAsync(req.user!, 'task_feedback_submitted', 'task', taskId, { code: existing.code });
+    res.json({ ok: true, workflowStage: nextStage, status: nextStatus, feedbackSubmittedAt: nowSql });
   });
 
   return router;

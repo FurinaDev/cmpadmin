@@ -61,7 +61,7 @@ export function createSharedRouter(): Router {
     const probe = await dbClient.healthCheck();
     res.status(probe.ok ? 200 : 503).json({
       status: probe.ok ? 'ok' : 'degraded',
-      version: '4.0.0',
+      version: '4.1.0',
       timezone: 'Europe/Istanbul',
       database: {
         dialect: dbClient.dialect,

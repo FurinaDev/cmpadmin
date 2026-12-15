@@ -28,17 +28,25 @@ export function SgCommandDeskWorkspace({ actorRole, units, onNavigate }: SgComma
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'directives' | 'escalations' | 'operations'>('directives');
+  const [activeTab, setActiveTab] = useState<'directives' | 'escalations' | 'operations' | 'reports'>('directives');
   const [noteById, setNoteById] = useState<Record<number, string>>({});
   const [unitById, setUnitById] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [reports, setReports] = useState<any[]>([]);
+  const [reportPeriod, setReportPeriod] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<any>('/v4/sg-desk/overview');
+      const [res, repRes] = await Promise.all([
+        apiRequest<any>('/v4/sg-desk/overview'),
+        apiRequest<{ reports: any[] }>('/v41/sg/reports').catch(() => ({ reports: [] })),
+      ]);
       setData(res);
+      setReports(repRes.reports || []);
     } catch (err: any) {
       setError(err?.message || 'Genel Sekreterlik Operasyon Masası yüklenemedi.');
     } finally {
@@ -49,6 +57,27 @@ export function SgCommandDeskWorkspace({ actorRole, units, onNavigate }: SgComma
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  const handleGenerateReport = async (sendToFounder: boolean) => {
+    setGeneratingReport(true);
+    setReportNotice(null);
+    try {
+      await apiRequest('/v41/sg/reports/generate', {
+        method: 'POST',
+        body: { periodType: reportPeriod, sendToFounder },
+      });
+      setReportNotice(
+        sendToFounder
+          ? 'Operasyon raporu oluşturuldu ve Kurucuya iletildi.'
+          : 'Operasyon raporu taslağı oluşturuldu.',
+      );
+      await loadOverview();
+    } catch (err: any) {
+      setError(err?.message || 'Rapor üretilemedi.');
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
 
   const updateDirective = async (
     id: number,
@@ -150,11 +179,12 @@ export function SgCommandDeskWorkspace({ actorRole, units, onNavigate }: SgComma
       </div>
 
       {/* Tab selector */}
-      <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-2">
         {[
           { id: 'directives', label: `Direktif Gelen Kutusu (${directives.length})` },
           { id: 'escalations', label: `Kurucu İnceleme Kuyruğu (${escalations.length})` },
-          { id: 'operations', label: 'Operasyonel İzleme (Gecikenler · Onaylar · Posta)' },
+          { id: 'operations', label: 'Operasyonel İzleme' },
+          { id: 'reports', label: `Operasyon Raporları (${reports.length})` },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -396,6 +426,85 @@ export function SgCommandDeskWorkspace({ actorRole, units, onNavigate }: SgComma
               </ul>
             )}
           </div>
+        </div>
+      )}
+
+      {activeTab === 'reports' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-bold text-[#1A1C1C] dark:text-white">
+                Günlük / Haftalık / Aylık Operasyon Raporu
+              </h2>
+              <p className="text-xs text-[#6B7280] dark:text-slate-400">
+                Gerçek görev, birim ve onay verilerinden özet oluşturup tek tıkla Kurucuya iletin.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Rapor dönemi"
+                value={reportPeriod}
+                onChange={(e) => setReportPeriod(e.target.value as any)}
+                className="h-9 px-3 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-[#F9FAFB] dark:bg-[#0D1117] text-xs font-semibold"
+              >
+                <option value="daily">Günlük Rapor</option>
+                <option value="weekly">Haftalık Rapor</option>
+                <option value="monthly">Aylık Rapor</option>
+              </select>
+              <button
+                type="button"
+                disabled={generatingReport}
+                onClick={() => void handleGenerateReport(false)}
+                className="h-9 px-3 rounded-lg border border-[#E5E7EB] dark:border-slate-700 text-xs font-semibold text-[#1A1C1C] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                Taslak Oluştur
+              </button>
+              <button
+                type="button"
+                disabled={generatingReport}
+                onClick={() => void handleGenerateReport(true)}
+                className="h-9 px-4 rounded-lg bg-[#004AC6] hover:bg-[#003DA5] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {generatingReport ? 'Hazırlanıyor...' : 'Oluştur ve Kurucuya Gönder'}
+              </button>
+            </div>
+          </div>
+
+          {reportNotice && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+              {reportNotice}
+            </div>
+          )}
+
+          {reports.length === 0 ? (
+            <div className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-6 text-center text-xs text-[#6B7280]">
+              Henüz oluşturulmuş operasyon raporu bulunmuyor.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {reports.map((rep) => (
+                <article
+                  key={rep.id}
+                  className="rounded-xl border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#1A1C1C] dark:text-white">{rep.title}</h3>
+                      <p className="text-[11px] text-[#6B7280] dark:text-slate-400">
+                        Hazırlayan: {rep.createdByName} · {rep.sentToFounderAt ? 'Kurucuya iletildi' : 'Taslak'}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#6B7280] tabular-nums">
+                      {rep.metrics?.openTasks ?? 0} açık · {rep.metrics?.completedInPeriod ?? 0} tamamlanan
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#1A1C1C] dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                    {rep.summaryText}
+                  </p>
+                </article>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

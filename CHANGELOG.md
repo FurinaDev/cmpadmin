@@ -1,5 +1,18 @@
 # CHANGELOG — CMP OS (ÇMP Core)
 
+## [4.1.0] — Kapsamlı Arayüz, Kullanıcı Deneyimi ve Operasyon Yönetimi Yeniden Tasarımı
+
+### Yetkilendirme, Yönlendirme & Veritabanı (`015_v410_ux_operations_redesign`)
+- **Migration `015_v410_ux_operations_redesign` (`migrations.ts`, `mysqlMigrations.ts`):** `OyunEkipman.com` isim düzeltmesi, birimlerin manuel operasyonel durumu (`operational_status*`), görev iş akışı ve geri bildirim zinciri sütunları (`workflow_stage`, `feedback_*`, `entity_slug`, `visibility_scope`), `unit_opportunities`, `opportunity_interests`, `operational_reports`, Hızlı Yakalama `idempotency_key`/`ai_status`/`ai_suggestions_json`/`attachment_url` alanları ve Genel Sekreterin `SanatSahnede` ile `OyunEkipman.com` için açık geri alınabilir üyelikleri 1:1 SQLite↔MySQL paritesiyle eklendi.
+- **Hukuk Danışmanı Yönlendirme Düzeltmesi (`authorization.ts`, `authRoutes.ts`, `App.tsx`):** `resolveUserLandingExperience` ile Parantez ve CMP Hukuk danışmanları girişte doğrudan `/legal` alanına yönlenir, asla Dış Sanatçı Portalına düşmez ve harici `403` konsol isteği oluşturmaz.
+- **Eylem Bazlı Birim RBAC & Girişim Koruma Kalkanı (`authorization.ts`, `unitModulesRoutes.ts`, `v4EcosystemRoutes.ts`):** `canPerformUnitAction` standart üyelerin proje, etkinlik, birim durumu ve görev atama mutasyonlarını `403` ile sınırlar; `canAssignVentureRole` Kurucu dışındaki kullanıcıların `'founder'` rolü atamasını engeller; Genel Sekreter yeni oluşturulan girişimlere otomatik erişemez.
+
+### Arayüz, Operasyon Akışları & "CMP'de Şu An"
+- **Yeni 7 Öğeli Navigasyon, Global `+ Oluştur` & `CMP OS Yol Haritası` Kaldırımı (`App.tsx`, `router.ts`, `GlobalCreateModal.tsx`, `CommandPalette.tsx`):** `Ana Sayfa`, `Görevler`, `Projeler`, `Etkinlikler`, `Ekip`, `Takvim`, `CMP Connect` + Yapı Seçici + daraltılabilir `Diğer Alanlar` & `Birim Alanları`; `/projects` ve `/events` ayrı ana sayfalara taşındı; `CMP OS Yol Haritası` tüm arayüz, menü, arama ve rotalardan kaldırıldı.
+- **Rol Odaklı Ana Sayfalar, Anında Hızlı Komut Çubuğu & "CMP'de Şu An" (`OverviewDashboard.tsx`, `InstantQuickCommandBar.tsx`, `CmpPulsePanel.tsx`, `v41OperationsRoutes.ts`):** Anında (`<200ms`) kaydedilen ve `idempotencyKey` ile çift kaydı engelleyen hızlı komut çubuğu + arka planda `gemini-4-hydrogen` önerileri; 5 aktif birimin manuel operasyonel durumu, gerçek açık iş sayıları ve koordinatör onaylı `"Görev Almak İstiyorum"` akışı eklendi.
+- **Görev & Geri Bildirim Zinciri, GS Operasyon Raporları & Girişim Ekip/Görev Yönetimi (`TasksWorkspace.tsx`, `SgCommandDeskWorkspace.tsx`, `VenturesWorkspace.tsx`):** 7 görev sekmesi ve `Geri Bildirim İste` / `Geri Bildirim Gönder` akışı; günlük/haftalık/aylık GS Operasyon Raporları (`Kurucuya Gönder`); Girişim profili düzenleme, girişim görevleri ve özel unvanlı `Ekip & Roller` yönetimi eklendi.
+- **Doğrulama:** `npm test` **112 geçen, 0 başarısız, 1 atlanan** (`TEST_MYSQL_URL` yok); `npm run build` ve `npm run lint` 0 hata; Headless Chromium (`1440×900` & `390×844`) 0 konsol/sayfa hatası ve 0 yatay taşma.
+
 ## [4.0.0] — Kurumsal ve Girişim Yönetim İşletim Sistemi (Multi-Entity, Parantez Derneği, Girişimler & BMC, Ayrıştırılmış Hukuk, GS Operasyon Masası, Gerçek Kapasite/Risk & Delege Posta Kutuları)
 
 ### Mimari & Veritabanı (`014_v400_institutional_venture_os`)
@@ -8,7 +21,7 @@
 
 ### Çoklu Yapı, Hukuk & Girişim Ekosistemi
 - **Parantez Derneği (`/parantez`, `ParantezWorkspace.tsx`):** Kuruluş öncesi (`pre_incorporation`) bağımsız dernek alanı, kuruluş kontrol listesi, ayrı dernek üyeliği, ayrı organlar/toplantılar, sürümlü tüzük, CMP’den izole mali kayıtlar ve hukuki sorumluluk notu eklendi.
-- **Sosyal İnovasyon & Ticari Girişimler Merkezi (`/ventures`, `VenturesWorkspace.tsx`):** **SanatSahnede**, **OyuneKipman.com** ve dinamik **Yeni Girişim Oluştur**; etkileşimli 9 bloklu **Görsel İş Modeli Kanvası**, yol haritası, yatırımcı hattı ve izole girişim finansı eklendi.
+- **Sosyal İnovasyon & Ticari Girişimler Merkezi (`/ventures`, `VenturesWorkspace.tsx`):** **SanatSahnede**, **OyunEkipman.com** ve dinamik **Yeni Girişim Oluştur**; etkileşimli 9 bloklu **Görsel İş Modeli Kanvası**, yol haritası, yatırımcı hattı ve izole girişim finansı eklendi.
 - **Kapsam İzole Hukuki Danışmanlık (`/legal`, `LegalCounselWorkspace.tsx`):** **Parantez Hukuk (`parantez_legal`)** ve **CMP Hukuk (`cmp_legal`)** çalışma alanları kesin çapraz izolasyon (`403`) ve denetim kayıtlarıyla ayrıldı.
 
 ### Hızlı Yakalama, Genel Sekreterlik Masası, Kapasite/Risk & Operasyonel Modüller
